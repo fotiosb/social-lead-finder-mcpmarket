@@ -1,0 +1,12 @@
+{
+  "commentsOf": { "url": "https://www.tiktok.com/@lipdiary/video/7000000000000000001?_r=1&u_code=x", "text": "day 1 swelling vs day 14 #lipfiller #fyp", "author": "lipdiary" },
+  "response": {
+    "status": "rows",
+    "rows_at": "$.comments",
+    "rows": [
+      { "cid": "7100000000000000001", "text": "how much did 0.5ml cost you?? thinking about getting it done", "create_time": "__RECENT__", "reply_comment_total": 0, "is_high_purchase_intent": true, "user.nickname": "Tina", "user.unique_id": "tina_t" },
+      { "cid": "7100000000000000002", "text": "you look amazing", "create_time": "__RECENT__", "reply_comment_total": 0, "is_high_purchase_intent": false, "user.nickname": "Bo" },
+      { "cid": "7100000000000000003", "text": "thank you! it was 0.5ml, totally worth it?", "create_time": "__RECENT__", "reply_comment_total": 0, "user.nickname": "lipdiary" }
+    ]
+  }
+}

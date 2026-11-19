@@ -1,0 +1,9 @@
+{
+  "tool_id": "scrapecreators.x.v1-instagram-search-hashtag",
+  "status": "succeeded",
+  "data": {
+    "posts": [
+      { "id": "3800000000000000001", "url": "https://www.instagram.com/reel/ABC123/?igsh=xyz", "caption": "Lip flip or lip filler? #lipfiller", "owner": { "username": "skinbyrose", "full_name": "Skin by Rose" }, "comment_count": 14, "comments": [], "taken_at": "__RECENT__" }
+    ]
+  }
+}

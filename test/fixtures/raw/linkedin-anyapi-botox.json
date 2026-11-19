@@ -1,0 +1,27 @@
+{
+  "tool_id": "anyapi.linkedin.search.posts",
+  "status": "succeeded",
+  "data": {
+    "items": 2,
+    "output": {
+      "data": {
+        "posts": [
+          {
+            "id": "7500000000000000001",
+            "url": "https://www.linkedin.com/posts/jane-k_botox-question-activity-7500000000000000001-abcd?utm_source=share",
+            "text": "Can anyone recommend a reputable place for botox? Asking for a colleague who is considering it for the first time.",
+            "authorName": "Jane K.", "authorUrl": "https://www.linkedin.com/in/jane-k",
+            "commentCount": "0", "reactionCount": "3", "createdUtc": "__RECENT__"
+          },
+          {
+            "id": "7500000000000000002",
+            "url": "https://www.linkedin.com/posts/radiant-skin_botox-activity-7500000000000000002-efgh",
+            "text": "Thinking about botox? Here is what to ask before your first appointment. Which question matters most to you?",
+            "authorName": "Radiant Skin", "authorUrl": "https://uk.linkedin.com/company/radiant-skin",
+            "commentCount": "1", "reactionCount": "12", "createdUtc": "__RECENT__"
+          }
+        ]
+      }
+    }
+  }
+}

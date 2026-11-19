@@ -1,0 +1,206 @@
+// social-lead-finder / form.js
+// The search form shown in the Social Lead Finder window before every browser search.
+// The user picks the platforms (one or several, logged in or not), the keywords, the
+// date window and the pace; the page then follows the logins and the search.
+// The server listens on 127.0.0.1 only, and every request needs the run's one-time token.
+import http from 'node:http';
+import crypto from 'node:crypto';
+
+/**
+ * Starts the form server. `state` is a plain object the caller keeps up to date (the page reads
+ * it every second or so). `onSubmit(choices)` returns {ok:true} or {error}; `onAction(action)`
+ * handles {type: 'cancel' | 'refresh' | 'skip' | 'reopen', platform?}.
+ */
+export function startForm(state, { onSubmit, onAction } = {}) {
+  const token = crypto.randomBytes(18).toString('hex');
+  let port = 0;
+  const send = (res, code, body, type = 'application/json; charset=utf-8') => {
+    res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+    res.end(typeof body === 'string' ? body : JSON.stringify(body));
+  };
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    if (req.headers.host !== `127.0.0.1:${port}`) return send(res, 403, { error: 'wrong host' });
+    if (u.searchParams.get('t') !== token) return send(res, 403, { error: 'wrong token' });
+    if (req.method === 'GET' && u.pathname === '/') return send(res, 200, PAGE, 'text/html; charset=utf-8');
+    if (req.method === 'GET' && u.pathname === '/state') return send(res, 200, state);
+    if (req.method !== 'POST') return send(res, 404, { error: 'not found' });
+    if (req.headers.origin && req.headers.origin !== `http://127.0.0.1:${port}`) return send(res, 403, { error: 'wrong origin' });
+    if (!String(req.headers['content-type'] || '').startsWith('application/json')) return send(res, 415, { error: 'JSON only' });
+    let body = '';
+    req.on('data', (d) => { body += d; if (body.length > 65536) req.destroy(); });
+    req.on('end', async () => {
+      let data;
+      try { data = JSON.parse(body || '{}'); } catch { return send(res, 400, { error: 'bad JSON' }); }
+      try {
+        if (u.pathname === '/submit') return send(res, 200, (await onSubmit?.(data)) || { ok: true });
+        if (u.pathname === '/action') return send(res, 200, (await onAction?.(data)) || { ok: true });
+        return send(res, 404, { error: 'not found' });
+      } catch (e) { return send(res, 500, { error: e.message }); }
+    });
+  });
+  return new Promise((resolve, reject) => {
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      port = server.address().port;
+      resolve({ url: `http://127.0.0.1:${port}/?t=${token}`, close: () => new Promise((r) => { server.closeAllConnections?.(); server.close(() => r()); }) });
+    });
+  });
+}
+
+const PAGE = String.raw`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Social Lead Finder</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1b1f24;--muted:#5d6672;--line:#e3e6ea;--accent:#2563eb;--accent-ink:#fff;--ok:#15803d;--ok-bg:#e8f6ed;--warn:#a16207;--warn-bg:#fdf6e3;--bad:#b91c1c;--bad-bg:#fdecec;--chip:#eef2f7}
+@media (prefers-color-scheme:dark){:root{--bg:#111418;--card:#1a1f25;--ink:#e8ebef;--muted:#9aa4b0;--line:#2b323b;--accent:#5b8def;--accent-ink:#0b0d10;--ok:#4ade80;--ok-bg:#13291b;--warn:#facc15;--warn-bg:#2b2610;--bad:#f87171;--bad-bg:#2d1414;--chip:#232a33}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:760px;margin:0 auto;padding:24px 16px 120px}h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:0 0 10px}
+p{margin:0 0 8px}.muted{color:var(--muted)}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:14px 0}
+.row{display:grid;grid-template-columns:1fr auto;gap:6px 12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.row:first-of-type{border-top:0}
+.name{font-weight:600}.badge{display:inline-block;font-size:12px;font-weight:600;padding:1px 8px;border-radius:99px;margin-left:6px;vertical-align:1px}
+.b-ok{background:var(--ok-bg);color:var(--ok)}.b-no{background:var(--warn-bg);color:var(--warn)}.b-risk{background:var(--bad-bg);color:var(--bad)}.b-wait{background:var(--chip);color:var(--muted)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}.seg label{padding:5px 10px;cursor:pointer;font-size:13px;border-left:1px solid var(--line)}.seg label:first-child{border-left:0}
+.seg input{position:absolute;opacity:0;pointer-events:none}.seg label:has(input:checked){background:var(--accent);color:var(--accent-ink)}.seg label:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
+.sub{grid-column:1/-1;font-size:13px;color:var(--muted)}.tools{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:6px 12px;cursor:pointer}button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600;padding:8px 18px}button:disabled{opacity:.5;cursor:default}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chip{display:inline-flex;gap:6px;align-items:center;background:var(--chip);border-radius:99px;padding:4px 12px;font-size:14px;cursor:pointer}
+input[type=text],input[type=number],textarea{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 10px;width:100%}
+input[type=number]{width:90px}textarea{min-height:70px}.opts{display:grid;gap:10px}.inline{display:flex;gap:16px;flex-wrap:wrap;align-items:center}
+.warn{background:var(--warn-bg);color:var(--ink);border-radius:8px;padding:10px 12px;margin-top:10px}.err{background:var(--bad-bg);color:var(--bad);border-radius:8px;padding:10px 12px;margin:10px 0}
+footer{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line)}footer .in{max-width:760px;margin:0 auto;padding:12px 16px;display:flex;gap:12px;align-items:center}
+footer .sum{flex:1;font-size:13px;color:var(--muted)}.bar{height:8px;background:var(--chip);border-radius:99px;overflow:hidden;margin:10px 0}.bar i{display:block;height:100%;background:var(--accent);transition:width .4s}
+[hidden]{display:none!important}
+@media (max-width:560px){.row{grid-template-columns:1fr}footer .in{flex-wrap:wrap}}
+</style></head><body><main id="app"><p class="muted">Loading…</p></main><footer id="foot" hidden><div class="in"><div class="sum" id="sum"></div><span id="fbtns"></span></div></footer>
+<script>
+const T = new URLSearchParams(location.search).get('t');
+const api = (p, body) => fetch(p + '?t=' + T, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}).then((r) => r.json());
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = (s) => document.querySelector(s);
+const app = $('#app'); const foot = $('#foot');
+let S = null; let view = null; let draft = null; let lost = 0;
+
+function viewOf(s) { return s.phase === 'checking' || s.phase === 'choose' ? 'choose' : s.phase; }
+function statusBadge(p) {
+  if (p.loggedIn === null || p.loggedIn === undefined) return '<span class="badge b-wait">checking…</span>';
+  return p.loggedIn ? '<span class="badge b-ok">logged in</span>' : '<span class="badge b-no">not logged in</span>';
+}
+
+// ---------------------------------------------------------------- choose
+function renderChoose() {
+  draft = { choice: Object.fromEntries(S.platforms.map((p) => [p.id, p.choice])), keywords: [...S.selectedKeywords], extra: '', days: S.days, pace: S.pace, groups: (S.groups || []).join('\n'), acceptRisk: false, remember: false, restart: false };
+  app.innerHTML = '<h1>Social Lead Finder</h1><p class="muted">Choose what to search this time' + (S.business ? ' for <b>' + esc(S.business) + '</b>' : '') + '. It only reads: it never posts, likes, follows or messages anyone.</p>'
+    + '<div id="error" class="err" hidden></div>'
+    + '<section class="card"><h2>Platforms</h2><div class="tools"><button data-q="logged">Logged-in only</button><button data-q="all">All</button><button data-q="none">None</button><button id="refresh">Check logins again</button></div>'
+    + S.platforms.map((p) => '<div class="row"><div><span class="name">' + esc(p.name) + '</span><span id="st-' + p.id + '">' + statusBadge(p) + '</span>'
+      + (p.risky ? '<span class="badge b-risk">account risk</span>' : '') + '</div>'
+      + '<div class="seg" role="radiogroup" aria-label="' + esc(p.name) + '">'
+      + ['search', 'skip', 'web'].map((c) => '<label><input type="radio" name="c-' + p.id + '" value="' + c + '"' + (draft.choice[p.id] === c ? ' checked' : '') + '>' + ({ search: 'Search', skip: 'Not this time', web: 'Web search' })[c] + '</label>').join('')
+      + '</div>' + (p.note ? '<div class="sub">' + esc(p.note) + '</div>' : '') + '</div>').join('')
+    + '<p class="sub" style="margin-top:8px">Not logged in? Choose <b>Search</b> anyway: after you press Start, its login page opens in this window and you log in yourself (this tool never sees your password). <b>Web search</b> moves a platform to free web search, which your AI agent runs, from now on.</p>'
+    + '<label class="warn" id="riskbox" hidden><input type="checkbox" id="risk"> I understand that <span id="risknames"></span> can restrict accounts that browse automatically, and I want to search them in this window anyway.</label></section>'
+    + '<section class="card"><h2>Keywords</h2><div class="chips" id="kws">' + S.keywords.map((k, i) => '<label class="chip"><input type="checkbox" data-kw="' + i + '"' + (draft.keywords.includes(k) ? ' checked' : '') + '>' + esc(k) + '</label>').join('') + '</div>'
+    + '<p class="sub" style="margin-top:10px">Add more (comma separated):</p><input type="text" id="extra" placeholder="e.g. kitchen fitter recommendation, new kitchen cost"></section>'
+    + '<section class="card" id="fbcard"><h2>Facebook groups</h2><p class="sub">One group link per line. Leave empty to search Facebook posts in general.</p><textarea id="groups">' + esc(draft.groups) + '</textarea></section>'
+    + '<section class="card opts"><h2>Options</h2><div class="inline"><label>Posts from the last <input type="number" id="days" min="1" max="365" value="' + esc(draft.days) + '"> days</label></div>'
+    + '<div class="inline">Pace: <label><input type="radio" name="pace" value="normal"' + (draft.pace !== 'slow' ? ' checked' : '') + '> normal</label><label><input type="radio" name="pace" value="slow"' + (draft.pace === 'slow' ? ' checked' : '') + '> slow (safer, about twice as long)</label></div>'
+    + '<label><input type="checkbox" id="restart"> Repeat searches already done in this sweep</label>'
+    + '<label><input type="checkbox" id="remember"> Save these platforms and keywords as my defaults</label></section>';
+  app.querySelectorAll('.seg input').forEach((r) => r.addEventListener('change', () => { draft.choice[r.name.slice(2)] = r.value; sync(); }));
+  app.querySelectorAll('[data-kw]').forEach((c) => c.addEventListener('change', () => { const k = S.keywords[+c.dataset.kw]; draft.keywords = c.checked ? [...new Set([...draft.keywords, k])] : draft.keywords.filter((x) => x !== k); sync(); }));
+  app.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => {
+    for (const p of S.platforms) draft.choice[p.id] = b.dataset.q === 'all' ? 'search' : b.dataset.q === 'none' ? (draft.choice[p.id] === 'web' ? 'web' : 'skip') : (p.loggedIn ? 'search' : draft.choice[p.id] === 'web' ? 'web' : 'skip');
+    app.querySelectorAll('.seg input').forEach((r) => { r.checked = draft.choice[r.name.slice(2)] === r.value; }); sync();
+  }));
+  $('#refresh').addEventListener('click', () => api('/action', { type: 'refresh' }));
+  $('#extra').addEventListener('input', (e) => { draft.extra = e.target.value; sync(); });
+  $('#groups').addEventListener('input', (e) => { draft.groups = e.target.value; sync(); });
+  $('#days').addEventListener('input', (e) => { draft.days = e.target.value; sync(); });
+  app.querySelectorAll('[name=pace]').forEach((r) => r.addEventListener('change', () => { draft.pace = r.value; sync(); }));
+  $('#risk').addEventListener('change', (e) => { draft.acceptRisk = e.target.checked; sync(); });
+  $('#restart').addEventListener('change', (e) => { draft.restart = e.target.checked; });
+  $('#remember').addEventListener('change', (e) => { draft.remember = e.target.checked; });
+  foot.hidden = false;
+  $('#fbtns').innerHTML = '<button id="cancel">Cancel</button> <button class="primary" id="start">Start</button>';
+  $('#cancel').addEventListener('click', () => api('/action', { type: 'cancel' }));
+  $('#start').addEventListener('click', start);
+  sync();
+}
+function allKeywords() { return [...new Set([...draft.keywords, ...draft.extra.split(',').map((s) => s.trim()).filter(Boolean)])]; }
+function picked() { return S.platforms.filter((p) => draft.choice[p.id] === 'search'); }
+function minutes(searches, platforms) {
+  const pace = S.paces[draft.pace] || S.paces.normal; const avg = ([a, b]) => (a + b) / 2;
+  const per = avg(pace.load) + S.scrolls * (avg(pace.scroll) + pace.readChance * avg(pace.read)) + avg(pace.between);
+  return Math.max(1, Math.round((searches * per + platforms * (avg(pace.platform) + avg(pace.load))) / 60));
+}
+function sync() {
+  const ps = picked(); const kws = allKeywords();
+  const groups = draft.groups.split('\n').map((s) => s.trim()).filter(Boolean);
+  const searches = ps.reduce((n, p) => n + kws.length * (p.id === 'facebook' && groups.length ? groups.length : 1), 0);
+  const risky = ps.filter((p) => p.risky && !p.riskAccepted);
+  $('#riskbox').hidden = !risky.length; $('#risknames').textContent = risky.map((p) => p.name).join(', ');
+  $('#fbcard').hidden = draft.choice.facebook !== 'search';
+  const login = ps.filter((p) => p.loggedIn === false).map((p) => p.name);
+  const web = S.platforms.filter((p) => draft.choice[p.id] === 'web' && p.source !== 'web').map((p) => p.name);
+  const checking = S.phase === 'checking';
+  let why = '';
+  if (checking) why = 'Checking your logins…';
+  else if (!ps.length) why = 'Choose at least one platform to search.';
+  else if (!kws.length) why = 'Choose at least one keyword.';
+  else if (risky.length && !draft.acceptRisk) why = 'Tick the account-risk box to include ' + risky.map((p) => p.name).join(', ') + '.';
+  $('#start').disabled = !!why;
+  $('#sum').innerHTML = why ? esc(why) : (login.length ? 'Log in first: <b>' + esc(login.join(', ')) + '</b>. Then ' : '') + 'search ' + esc(ps.map((p) => p.name).join(', ')) + ': ' + searches + ' search' + (searches === 1 ? '' : 'es') + ', about ' + minutes(searches, ps.length) + ' min, with the window minimized.' + (web.length ? ' Web search from now on: ' + esc(web.join(', ')) + '.' : '');
+}
+async function start() {
+  $('#start').disabled = true;
+  const r = await api('/submit', { choice: draft.choice, keywords: allKeywords(), days: Number(draft.days), pace: draft.pace, groups: draft.groups.split('\n').map((s) => s.trim()).filter(Boolean), acceptRisk: draft.acceptRisk, remember: draft.remember, restart: draft.restart }).catch(() => ({ error: 'The Social Lead Finder script is not answering.' }));
+  if (r.error) { const e = $('#error'); e.textContent = r.error; e.hidden = false; window.scrollTo(0, 0); sync(); }
+}
+function updateChoose() {
+  for (const p of S.platforms) { const el = document.getElementById('st-' + p.id); if (el) el.innerHTML = statusBadge(p); }
+  sync();
+}
+
+// ------------------------------------------------------------ the run
+function renderRun() {
+  foot.hidden = !['login', 'search', 'wall'].includes(S.phase);
+  if (!foot.hidden) {
+    $('#sum').textContent = S.phase === 'login' ? 'Waiting for your logins.' : 'Searching. The window is minimized; you can keep working.';
+    if (!$('#cancel')) { $('#fbtns').innerHTML = '<button id="cancel">Stop</button>'; $('#cancel').addEventListener('click', () => { if (confirm('Stop now? What has been found so far is kept.')) api('/action', { type: 'cancel' }); }); }
+  }
+  let h = '';
+  if (S.phase === 'login') {
+    h = '<h1>Log in yourself</h1><p class="muted">The login pages opened in new tabs of this window. Log in on each one; this page notices by itself and then starts the search. This tool never sees your password.</p><section class="card">'
+      + Object.entries(S.login).map(([id, st]) => { const p = S.platforms.find((x) => x.id === id);
+        return '<div class="row"><div><span class="name">' + esc(p.name) + '</span>' + (st === 'done' ? '<span class="badge b-ok">logged in</span>' : st === 'skipped' ? '<span class="badge b-wait">skipped</span>' : '<span class="badge b-no">waiting for you</span>') + '</div><div>'
+          + (st === 'waiting' ? '<button data-a="reopen" data-p="' + id + '">Show login page</button> <button data-a="skip" data-p="' + id + '">Skip ' + esc(p.name) + '</button>' : '') + '</div></div>'; }).join('') + '</section>';
+  } else if (S.phase === 'search' || S.phase === 'wall') {
+    const g = S.progress || {}; const pct = g.total ? Math.round(100 * (g.index || 0) / g.total) : 0;
+    h = '<h1>Searching…</h1><p class="muted">The window is minimized and browses slowly, like a person. You can keep working; restore it any time to see this page.</p>'
+      + (S.wall ? '<div class="warn"><b>' + esc(S.wall.name) + '</b> ' + (S.wall.kind === 'login' ? 'wants you to log in' : 'is showing a security check') + '. Please do it yourself in the ' + esc(S.wall.name) + ' tab of this window; the search continues by itself. <button data-a="skip" data-p="' + esc(S.wall.platform) + '">Skip ' + esc(S.wall.name) + '</button></div>' : '')
+      + '<section class="card"><div class="bar"><i style="width:' + pct + '%"></i></div><p>' + (g.index || 0) + ' of ' + (g.total || 0) + ' searches done' + (g.current ? ' · now: ' + esc(g.current) : '') + '</p>'
+      + '<p class="muted">' + Object.entries(g.posts || {}).map(([id, n]) => esc((S.platforms.find((x) => x.id === id) || {}).name || id) + ': ' + n + ' posts').join(' · ') + '</p></section>'
+      + (S.skipped?.length ? '<p class="muted">Skipped this time: ' + esc(S.skipped.map((id) => (S.platforms.find((x) => x.id === id) || {}).name || id).join(', ')) + '</p>' : '');
+  } else if (S.phase === 'done') {
+    h = '<h1>Done</h1><section class="card"><p>' + esc(S.message || '') + '</p></section><p class="muted">You can close this window. Your AI agent ranks the results next.</p>';
+  } else {
+    h = '<h1>' + (S.phase === 'cancelled' ? 'Stopped' : 'Finished') + '</h1><section class="card"><p>' + esc(S.message || '') + '</p></section><p class="muted">You can close this window.</p>';
+  }
+  app.innerHTML = h;
+  app.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => api('/action', { type: b.dataset.a, platform: b.dataset.p })));
+}
+
+async function poll() {
+  try { S = await api('/state'); lost = 0; } catch {
+    if (++lost > 3 && view !== 'gone') { view = 'gone'; foot.hidden = true; app.innerHTML = '<h1>Social Lead Finder</h1><section class="card"><p>The search script has finished or stopped. You can close this window.</p></section>'; }
+    return setTimeout(poll, 2000);
+  }
+  const v = viewOf(S);
+  if (v !== view) { view = v; foot.hidden = true; $('#fbtns').innerHTML = ''; v === 'choose' ? renderChoose() : renderRun(); }
+  else if (v === 'choose') updateChoose(); else renderRun();
+  setTimeout(poll, 1200);
+}
+poll();
+</script></body></html>`;

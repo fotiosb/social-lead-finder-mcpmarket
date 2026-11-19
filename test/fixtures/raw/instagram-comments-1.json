@@ -1,0 +1,11 @@
+{
+  "commentsOf": { "url": "https://www.instagram.com/reel/ABC123/", "text": "Lip flip or lip filler? #lipfiller", "author": "skinbyrose" },
+  "response": {
+    "data": {
+      "comments": [
+        { "id": "1790001", "text": "Which one lasts longer? I'm in Athens, do you know anyone good near me?", "user": { "username": "eleni.p" }, "created_at": "__RECENT__", "child_comment_count": null },
+        { "id": "1790002", "text": "Gorgeous work, so natural", "user": { "username": "glowaestheticsclinic" }, "created_at": "__RECENT__" }
+      ]
+    }
+  }
+}

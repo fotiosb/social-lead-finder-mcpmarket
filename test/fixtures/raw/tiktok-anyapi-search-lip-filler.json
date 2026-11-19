@@ -1,0 +1,15 @@
+{
+  "tool_id": "anyapi.tiktok.search.videos",
+  "status": "succeeded",
+  "data": {
+    "output": {
+      "data": {
+        "videos": [
+          { "id": "7000000000000000001", "url": "https://www.tiktok.com/@lipdiary/video/7000000000000000001", "caption": "day 1 swelling vs day 14 #lipfiller #fyp", "author": "lipdiary", "comments": 120, "views": 50000, "createdUtc": "__RECENT__" },
+          { "id": "7000000000000000002", "url": "https://www.tiktok.com/@glowaesthetics/video/7000000000000000002", "caption": "Russian lips technique #lipfiller", "author": "glowaesthetics", "comments": 2, "views": 900, "createdUtc": "__RECENT__" },
+          { "id": "7000000000000000003", "url": "https://www.tiktok.com/@morningskin/video/7000000000000000003", "caption": "my 5 step morning routine #skincare", "author": "morningskin", "comments": 40, "views": 8000, "createdUtc": "__RECENT__" }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,346 @@
+#!/usr/bin/env node
+// social-lead-finder / rank.js - merges raw search results from Facebook, Quora, Reddit,
+// LinkedIn, X, Instagram and TikTok into one ranked queue of questions worth answering.
+// Local files only, no network. Settings: leadfinder/config.json (setup.js init).
+//   node rank.js ingest [--top 10]   raw/*.json(l) -> scored leadfinder/questions.json
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const isMain = () => !!process.argv[1] && path.resolve(fileURLToPath(import.meta.url)).toLowerCase() === path.resolve(process.argv[1]).toLowerCase();
+const DIR = path.resolve('leadfinder');
+const CONFIG = path.join(DIR, 'config.json');
+const QUEUE = path.join(DIR, 'questions.json');
+const RAW = path.join(DIR, 'raw');
+
+// platform -> id prefix
+export const PLATFORMS = { facebook: 'fb', quora: 'q', reddit: 'rd', linkedin: 'li', x: 'tw', instagram: 'ig', tiktok: 'tt' };
+
+// fallbacks: setup.js init writes the full settings
+const SCORING_DEFAULTS = { keywords: [], offerings: [], intentPhrases: [], excludeAuthors: [], promoPhrases: [], minScore: 4, maxAgeDays: 45, business: {} };
+
+// helpers
+const readJson = (f, fb) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fb; } };
+const writeJson = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(v, null, 2) + '\n'); };
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export function termRegex(terms) {
+  const parts = (terms || []).filter(Boolean).map((t) => {
+    const s = String(t).toLowerCase().trim();
+    return (/^\w/.test(s) ? '\\b' : '') + esc(s) + (/\w$/.test(s) ? '\\b' : '');
+  });
+  return parts.length ? new RegExp(parts.join('|'), 'gi') : null;
+}
+function matches(re, text) {
+  if (!re || !text) return [];
+  return [...new Set((String(text).match(re) || []).map((m) => m.toLowerCase()))];
+}
+
+// Keyword = all its main words present, any order, simple endings ("freelance taxes" ~ "freelancer ... taxes"),
+// or written as one hashtag word ("lip filler" ~ "#lipfiller").
+const STOP = new Set(['and', 'for', 'the', 'with', 'from', 'your', 'you', 'how', 'what', 'best', 'near', 'into', 'about']);
+const stem = (w) => (w.length > 5 ? w.replace(/(ies|es|s|ing|ed|ers|er)$/, '') : w);
+export function keywordHits(text, keywords) {
+  const t = String(text || '').toLowerCase();
+  const words = t.match(/[\p{L}\p{N}]+/gu) || [];
+  const has = (tok) => { const st = stem(tok); return words.some((w) => w === tok || w === `${tok}s` || w === `${tok}es` || (st.length >= 4 && w.startsWith(st))); };
+  return [...new Set((keywords || []).map((k) => String(k).toLowerCase().trim()).filter(Boolean))].filter((k) => {
+    const toks = (k.match(/[\p{L}\p{N}]+/gu) || []).filter((w) => !STOP.has(w));
+    if (toks.length > 1 && words.some((w) => w.startsWith(toks.join('')))) return true;
+    return toks.length ? toks.every(has) : t.includes(k);
+  });
+}
+
+export function loadConfig() {
+  const user = readJson(CONFIG, null);
+  if (!user) throw new Error('No leadfinder/config.json yet. Run `setup.js init` first.');
+  return { ...SCORING_DEFAULTS, ...user };
+}
+
+// normalisation
+const TEXT_KEYS = 'text message content body post_text postText question title selftext full_text desc description snippet caption'.split(' ');
+const URL_KEYS = 'url permalink permalink_url permalinkUrl post_url postUrl link href facebookUrl topLevelUrl'.split(' ');
+const TIME_KEYS = 'created_time createdAt created_at timestamp time date publish_time published_at postedAt creation_time created_utc createdUtc create_time createTime taken_at created'.split(' ');
+const COUNT_KEYS = 'comments_count commentsCount comment_count commentCount num_comments answer_count answerCount answers_count replyCount reply_count reply_comment_total child_comment_count answers comments replies'.split(' ');
+const VIEW_KEYS = 'views view_count viewCount views_count impressions video_view_count play_count playCount'.split(' ');
+
+const pick = (o, keys) => { for (const k of keys) if (o[k] !== undefined && o[k] !== null && o[k] !== '') return o[k]; };
+const nameOf = (v) => (typeof v === 'string' ? v : v && typeof v === 'object' ? v.name || v.full_name || v.nickname || v.username || v.unique_id || null : null);
+
+// {"user.nickname": "x"} -> {user: {nickname: "x"}} (flattened rows from some data APIs)
+export function unflatten(o) {
+  if (!Object.keys(o).some((k) => k.includes('.'))) return o;
+  const out = {};
+  for (const [k, v] of Object.entries(o)) {
+    const parts = k.split('.');
+    if (parts.some((p) => p === '__proto__' || p === 'constructor' || p === 'prototype')) continue;
+    let cur = out;
+    for (const p of parts.slice(0, -1)) cur = cur[p] = cur[p] && typeof cur[p] === 'object' ? cur[p] : {};
+    cur[parts.at(-1)] = v;
+  }
+  return out;
+}
+
+export function parseCount(v) {
+  if (v === undefined || v === null || v === '') return null;
+  if (Array.isArray(v)) return v.length;
+  if (typeof v === 'object') return parseCount(v.count ?? v.total ?? v.total_count ?? v.summary?.total_count);
+  if (typeof v === 'number') return v;
+  const s = String(v).toLowerCase();
+  if (/no (answer|comment|repl)/.test(s)) return 0;
+  const m = s.replace(/,/g, '').match(/(\d+(?:\.\d+)?)\s*([km])?/);
+  if (!m) return null;
+  return Math.round(parseFloat(m[1]) * (m[2] === 'k' ? 1e3 : m[2] === 'm' ? 1e6 : 1));
+}
+
+export function parseWhen(v, now = Date.now()) {
+  if (v === undefined || v === null || v === '') return null;
+  if (typeof v === 'number') return new Date(v < 1e12 ? v * 1000 : v).toISOString();
+  const s = String(v).trim();
+  if (/^\d{9,13}$/.test(s)) return parseWhen(Number(s), now);
+  const rel = s.toLowerCase().match(/^(\d+)\s*(s|sec|m|min|mins|h|hr|hrs|d|day|days|w|wk|weeks?|mo|months?|y|yr|years?)\b/);
+  if (rel) {
+    const unit = { s: 1, m: 60, h: 3600, d: 86400, w: 604800, mo: 2592000, y: 31536000 }[rel[2].startsWith('mo') ? 'mo' : rel[2].startsWith('mi') ? 'm' : rel[2][0]];
+    return new Date(now - Number(rel[1]) * unit * 1000).toISOString();
+  }
+  if (/^yesterday/i.test(s)) return new Date(now - 86400000).toISOString();
+  const clean = s.replace(/\s+at\s+/i, ' ');
+  if (!/\b\d{4}\b/.test(clean) && /^[a-z]{3,9}\.?\s+\d{1,2}\b/i.test(clean)) {
+    // "March 4" (no year): assume the most recent such date
+    const y = new Date(now).getUTCFullYear();
+    let t = Date.parse(clean.replace(/^([a-z]{3,9}\.?\s+\d{1,2})/i, `$1 ${y}`));
+    if (!Number.isNaN(t) && t > now + 86400000) t = Date.parse(clean.replace(/^([a-z]{3,9}\.?\s+\d{1,2})/i, `$1 ${y - 1}`));
+    return Number.isNaN(t) ? null : new Date(t).toISOString();
+  }
+  const t = Date.parse(clean);
+  return Number.isNaN(t) ? null : new Date(t).toISOString();
+}
+
+export function normaliseUrl(u) {
+  if (!u || typeof u !== 'string') return null;
+  try {
+    const url = new URL(u.trim().replace(/^\/\//, 'https://'));
+    url.hash = '';
+    for (const k of [...url.searchParams.keys()]) {
+      if (/^(__|utm_|fbclid|ref|refid|mibextid|rdid|share_url|comment_id|reply_comment_id|notif_)/.test(k)) url.searchParams.delete(k);
+    }
+    url.hostname = url.hostname.replace(/^(m|mbasic|web|business)\.facebook\.com$/, 'www.facebook.com').replace(/^quora\.com$/, 'www.quora.com')
+      .replace(/^((old|new|np|m)\.)?reddit\.com$/, 'www.reddit.com').replace(/^(mobile\.)?(twitter|x)\.com$/, 'x.com')
+      .replace(/^[a-z]{2}\.linkedin\.com$|^linkedin\.com$/, 'www.linkedin.com').replace(/^instagram\.com$/, 'www.instagram.com').replace(/^tiktok\.com$/, 'www.tiktok.com');
+    if (/^(www\.)?(reddit|linkedin|instagram|tiktok)\.com$|^x\.com$/.test(url.hostname)) url.search = ''; // share/tracking params only
+    return url.toString().replace(/\/(?=$|\?)/, '');
+  } catch { return null; }
+}
+
+const HOSTS = [[/(^|\.)quora\.com$/, 'quora'], [/(^|\.)(facebook|fb)\.com$/, 'facebook'], [/(^|\.)(reddit\.com|redd\.it)$/, 'reddit'],
+  [/(^|\.)linkedin\.com$/, 'linkedin'], [/(^|\.)(x|twitter)\.com$/, 'x'], [/(^|\.)instagram\.com$/, 'instagram'], [/(^|\.)tiktok\.com$/, 'tiktok']];
+export const platformName = (p) => { const s = String(p || '').toLowerCase().trim(); const n = { fb: 'facebook', twitter: 'x', ig: 'instagram' }[s] || s; return PLATFORMS[n] ? n : null; };
+
+function platformOf(url, rec, file) {
+  const p = platformName(rec.platform || rec.source_platform);
+  if (p) return p;
+  let host = '';
+  try { host = new URL(url).hostname; } catch { /* no url */ }
+  for (const [re, name] of HOSTS) if (re.test(host)) return name;
+  const pre = path.basename(file || '').toLowerCase().match(/^([a-z]+)[-_.]/);
+  return (pre && platformName(pre[1])) || 'other';
+}
+
+function looksLikePost(o, parent) {
+  const t = pick(o, TEXT_KEYS);
+  return typeof t === 'string' && t.trim().length >= (parent ? 4 : 12) && !!(pick(o, URL_KEYS) || o.id || o.post_id || o.cid || o.pk);
+}
+
+// Post-like records at any depth. Inside {"commentsOf": {url, text, author}, ...} they are comments on that post.
+export function collectRecords(node, out = [], depth = 0, parent = null) {
+  if (depth > 8 || node === null || typeof node !== 'object') return out;
+  if (Array.isArray(node)) { for (const n of node) collectRecords(n, out, depth + 1, parent); return out; }
+  if (!parent && node.commentsOf && typeof node.commentsOf.url === 'string') {
+    const p = { url: node.commentsOf.url, text: String(node.commentsOf.text || '').slice(0, 600), author: node.commentsOf.author || null };
+    for (const [k, v] of Object.entries(node)) if (k !== 'commentsOf') collectRecords(v, out, depth + 1, p);
+    return out;
+  }
+  let rec = unflatten(node);
+  if (rec.caption && typeof rec.caption === 'object' && typeof rec.caption.text === 'string') rec = { ...rec, caption: rec.caption.text };
+  if (looksLikePost(rec, parent)) { out.push(parent ? { ...rec, __parent: parent } : rec); return out; }
+  for (const v of Object.values(node)) collectRecords(v, out, depth + 1, parent);
+  return out;
+}
+
+export function normaliseRecord(rec, file = '') {
+  const parent = rec.__parent || null;
+  const textParts = [];
+  const title = typeof rec.title === 'string' ? rec.title.replace(/\s*[-|]\s*Quora\s*$/i, '').trim() : '';
+  if (title) textParts.push(title);
+  for (const k of TEXT_KEYS) {
+    if (k === 'title') continue;
+    const v = rec[k];
+    if (typeof v === 'string' && v.trim() && !textParts.some((p) => p.includes(v.trim()))) { textParts.push(v.trim()); break; }
+  }
+  let text = textParts.join('\n').replace(/\s+\n/g, '\n').trim().slice(0, 4000);
+  let rawUrl = parent ? parent.url : pick(rec, URL_KEYS);
+  if (typeof rawUrl === 'object') rawUrl = rawUrl?.url || rawUrl?.href;
+  const sub = typeof rec.subreddit === 'string' ? rec.subreddit.replace(/^r\//i, '') : null;
+  if (!parent && sub && rec.id && !/reddit\.com\/r\//i.test(String(rawUrl || ''))) {
+    // link posts carry the linked page in `url`; the discussion lives at the permalink
+    rawUrl = typeof rec.permalink === 'string' && rec.permalink.startsWith('/r/') ? `https://www.reddit.com${rec.permalink}` : `https://www.reddit.com/r/${sub}/comments/${String(rec.id).replace(/^t3_/, '')}/`;
+  }
+  const url = normaliseUrl(rawUrl);
+  const platform = platformOf(url, rec, file);
+  if (platform === 'quora' && url && /(\.\.\.|…)$/.test(text.split('\n')[0])) {
+    // search engines cut long titles; the Quora URL slug holds the full question
+    const q = decodeURIComponent(new URL(url).pathname.split('/').pop()).replace(/-/g, ' ');
+    text = [q.endsWith('?') ? q : `${q}?`, ...text.split('\n').slice(1)].join('\n');
+  }
+  const author = nameOf(rec.author) || nameOf(rec.user) || nameOf(rec.from) || nameOf(rec.owner) || rec.authorName || rec.author_name || rec.user_name || rec.profile_name || rec.authorUsername || null;
+  const group = sub ? `r/${sub}` : nameOf(rec.group) || nameOf(rec.associated_group) || nameOf(rec.attached_group) || rec.group_name || rec.groupName || null;
+  const dl = /answer|comment|repl/i.test(rec.displayedLink || '') ? rec.displayedLink : null; // "70+ answers · 1 month ago"
+  const commentId = parent ? String(rec.cid || rec.id || rec.pk || rec.comment_id || '') : '';
+  const key = parent ? `${url}#${commentId || text.slice(0, 200).toLowerCase()}` : url || `${platform}:${text.slice(0, 200).toLowerCase()}`;
+  const signals = [];
+  if (rec.is_high_purchase_intent === true) signals.push('purchase-intent');
+  if (/\/company\//.test(String(rec.authorUrl || rec.author?.url || ''))) signals.push('company-author');
+  return {
+    id: `${PLATFORMS[platform] || 'o'}_${crypto.createHash('sha1').update(key).digest('hex').slice(0, 10)}`,
+    platform, kind: parent ? 'comment' : 'post', url, text,
+    author: author ? String(author).slice(0, 120) : null,
+    group: group ? String(group).slice(0, 160) : null,
+    postedAt: parseWhen(pick(rec, TIME_KEYS)),
+    comments: parseCount(pick(rec, COUNT_KEYS)) ?? parseCount(dl),
+    views: parseCount(pick(rec, VIEW_KEYS)),
+    ...(parent ? { parentText: parent.text, parentAuthor: parent.author ? String(parent.author).slice(0, 120) : null } : {}),
+    ...(signals.length ? { signals } : {}),
+    source: rec.source || (file ? path.basename(file) : null),
+    foundVia: rec.foundVia || rec.keyword || rec.query || null,
+  };
+}
+
+// scoring
+export function scoreItem(item, cfg, now = Date.now()) {
+  const reasons = [];
+  const text = item.text || '';
+  const isComment = item.kind === 'comment';
+  if (text.length < (isComment ? 8 : 20)) return { score: 0, reasons, excluded: 'too short' };
+  if (!isComment && (item.platform === 'instagram' || item.platform === 'tiktok')) return { score: 0, reasons, excluded: 'post itself (its comments hold the leads)' };
+  // handles join words ("glowaesthetics"), so longer terms also count inside a one-word name
+  const handleHit = item.author && !/\s/.test(item.author) && (cfg.excludeAuthors || []).some((t) => t.length >= 5 && item.author.toLowerCase().includes(t));
+  if (item.author && (handleHit || matches(termRegex(cfg.excludeAuthors), item.author).length)) return { score: 0, reasons, excluded: 'author looks like a business or practitioner' };
+  if (item.signals?.includes('company-author')) return { score: 0, reasons, excluded: 'author is a company page' };
+  if (isComment && item.author && item.author === item.parentAuthor) return { score: 0, reasons, excluded: 'comment by the post author' };
+  const hits = keywordHits(isComment ? `${text}\n${item.parentText || ''}` : text, [...(cfg.keywords || []), ...(cfg.offerings || [])]);
+  if (!hits.length) return { score: 0, reasons, excluded: 'no keyword match' };
+  let score = Math.min(hits.length, 3) * 2;
+  reasons.push(`keywords: ${hits.join(', ')}${isComment ? ' (with the post)' : ''}`);
+
+  const promo = matches(termRegex(cfg.promoPhrases), text);
+  if (promo.length) { score -= 4; reasons.push(`looks promotional (${promo.slice(0, 2).join(', ')})`); }
+
+  const head = text.slice(0, 600);
+  const q = head.includes('?') ? 2 : /^(how|what|which|where|when|why|who|is|are|can|could|should|would|does|do|did|has|have|any|anyone)\b/i.test(head) ? 1 : 0;
+  if (q) { score += q; reasons.push(q === 2 ? 'asks a question' : 'question phrasing'); }
+  const intent = matches(termRegex(cfg.intentPhrases), head);
+  if (intent.length) { score += Math.min(intent.length, 2) * 2; reasons.push(`intent: ${intent.slice(0, 3).join(', ')}`); }
+  if (item.signals?.includes('purchase-intent')) { score += 3; reasons.push('TikTok marks it as purchase intent'); }
+  const c = item.comments;
+  const none = item.platform === 'quora' ? 'no answers yet' : 'no replies yet';
+  if (!q && !intent.length) { score -= 2; reasons.push('not a question'); }
+  else if (c === 0) { score += 3; reasons.push(none); }
+  else if (c !== null && c <= 10) { score += c <= 3 ? 2 : 1; reasons.push(`${c} repl${c === 1 ? 'y' : 'ies'}`); }
+  else if (c > 30) { score -= 1; reasons.push(`crowded thread (${c} replies)`); }
+
+  if (item.views >= 10000) { score += 2; reasons.push(`${Math.round(item.views / 1000)}K views`); }
+  else if (item.views >= 1000) { score += 1; reasons.push(`${(item.views / 1000).toFixed(1)}K views`); }
+
+  if (item.postedAt) {
+    const days = (now - Date.parse(item.postedAt)) / 86400000;
+    if (days <= 3) { score += 2; reasons.push('posted in the last 3 days'); }
+    else if (days <= 14) { score += 1; reasons.push('posted in the last 2 weeks'); }
+    else if (days > cfg.maxAgeDays) { score -= 3; reasons.push(`old (${Math.round(days)} days)`); }
+  }
+  const loc = String(cfg.business?.location || '').split(/[,;/]/).map((s) => s.trim()).filter((s) => s.length > 2);
+  const locHits = matches(termRegex(loc), text);
+  if (locHits.length) { score += 2; reasons.push(`mentions ${locHits.join(', ')}`); }
+  return { score, reasons, excluded: null };
+}
+
+// commands
+function readRawFiles() {
+  if (!fs.existsSync(RAW)) return [];
+  const out = [];
+  for (const f of fs.readdirSync(RAW).sort()) {
+    const full = path.join(RAW, f);
+    if (!/\.(json|jsonl|ndjson)$/i.test(f) || !fs.statSync(full).isFile()) continue;
+    const src = fs.readFileSync(full, 'utf8');
+    let data;
+    if (/\.json$/i.test(f)) {
+      try { data = JSON.parse(src); } catch (e) { console.warn(`! skipped ${f}: ${e.message}`); continue; }
+    } else {
+      data = src.split(/\r?\n/).filter((l) => l.trim()).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    }
+    for (const r of collectRecords(data)) out.push(normaliseRecord(r, f));
+  }
+  return out;
+}
+
+export function ingest(cfg = loadConfig(), now = Date.now()) {
+  const queue = readJson(QUEUE, { version: 1, items: [] });
+  const byId = new Map(queue.items.map((i) => [i.id, i]));
+  const raw = readRawFiles();
+  const dropped = {};
+  let added = 0;
+  for (const r of raw) {
+    const prev = byId.get(r.id);
+    if (prev) {
+      for (const k of ['text', 'author', 'group', 'postedAt', 'url', 'foundVia', 'parentText', 'kind']) if (!prev[k] && r[k]) prev[k] = r[k];
+      if (r.comments !== null) prev.comments = r.comments;
+      if (r.views !== null) prev.views = r.views;
+      if ((r.text || '').length > (prev.text || '').length) prev.text = r.text;
+    } else {
+      byId.set(r.id, { ...r, status: 'new', drafts: [], firstSeen: new Date(now).toISOString() });
+      added++;
+    }
+  }
+  const items = [];
+  for (const it of byId.values()) {
+    const s = scoreItem(it, cfg, now);
+    if (s.excluded && !it.drafts?.length && it.status === 'new') { dropped[s.excluded] = (dropped[s.excluded] || 0) + 1; continue; }
+    Object.assign(it, { score: s.score, reasons: s.reasons, excluded: s.excluded || undefined });
+    items.push(it);
+  }
+  items.sort((a, b) => b.score - a.score || String(b.postedAt || '').localeCompare(String(a.postedAt || '')));
+  writeJson(QUEUE, { ...queue, version: 1, updated: new Date(now).toISOString(), items });
+  return { rawRecords: raw.length, added, kept: items.length, dropped };
+}
+
+function parseArgs(argv) {
+  const pos = []; const opts = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const k = a.slice(2);
+      const v = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : true;
+      opts[k] = v;
+    } else pos.push(a);
+  }
+  return { pos, opts };
+}
+
+function main() {
+  const { pos, opts } = parseArgs(process.argv.slice(2));
+  const cmd = pos.shift() || 'ingest';
+  if (cmd === 'ingest') {
+    const c = loadConfig();
+    if (!c.keywords.length && !c.offerings.length) throw new Error('No keywords or offerings in leadfinder/config.json. Run `setup.js init --offerings ... --keywords ...` first.');
+    const r = ingest(c);
+    console.log(`Read ${r.rawRecords} raw records, ${r.added} new. Queue: ${r.kept} questions.`);
+    for (const [why, n] of Object.entries(r.dropped)) console.log(`  dropped ${n}: ${why}`);
+    const top = readJson(QUEUE, { items: [] }).items.filter((i) => i.score >= c.minScore).slice(0, Number(opts.top || 10));
+    for (const i of top) console.log(`${String(i.score).padStart(4)}  ${i.platform.padEnd(9)} ${i.id.padEnd(13)} ${(i.kind === 'comment' ? '[comment] ' : '') + i.text.replace(/\s+/g, ' ').slice(0, 70)}`);
+    console.log('More: review.js list --top 30');
+  } else { console.error(`Unknown command ${cmd}. Use ingest (settings: setup.js; listing and statuses: review.js)`); process.exit(2); }
+}
+
+if (isMain()) {
+  try { main(); } catch (e) { console.error(`Error: ${e.message}`); process.exit(1); }
+}

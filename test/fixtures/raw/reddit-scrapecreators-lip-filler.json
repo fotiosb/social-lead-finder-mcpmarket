@@ -1,0 +1,29 @@
+{
+  "tool_id": "scrapecreators.reddit.search.posts",
+  "status": "succeeded",
+  "data": {
+    "posts": [
+      {
+        "id": "1abc001", "name": "t3_1abc001",
+        "url": "https://www.reddit.com/r/30PlusSkinCare/comments/1abc001/first_time_lip_filler/",
+        "title": "First time lip filler - how much is too much?",
+        "selftext": "Booked 0.5ml next week. Is it worth starting smaller? Any advice on what to ask the injector?",
+        "author": "quiet_fern", "subreddit": "30PlusSkinCare", "num_comments": 2, "created_utc": "__RECENT__"
+      },
+      {
+        "id": "1abc002", "name": "t3_1abc002",
+        "url": "https://i.redd.it/lipflip123.jpg",
+        "title": "Lip flip vs lip filler - which one lasts longer?",
+        "selftext": "",
+        "author": "sunny_day", "subreddit": "Botox", "num_comments": 0, "created_utc": "__RECENT__"
+      },
+      {
+        "id": "1abc003", "name": "t3_1abc003",
+        "url": "https://www.reddit.com/r/hiking/comments/1abc003/boots/",
+        "title": "Best hiking boots for wet weather?",
+        "selftext": "My feet are always soaked.",
+        "author": "trail_mix", "subreddit": "hiking", "num_comments": 4, "created_utc": "__RECENT__"
+      }
+    ]
+  }
+}

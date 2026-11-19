@@ -1,0 +1,22 @@
+{
+  "tool_id": "anyapi.x.search.posts",
+  "status": "succeeded",
+  "data": {
+    "output": {
+      "data": {
+        "items": [
+          {
+            "id": "1900000000000000001", "url": "https://x.com/i/web/status/1900000000000000001",
+            "text": "is lip filler worth it if I'm scared of needles?? has anyone tried numbing cream first",
+            "authorName": "mel", "authorUsername": "mel_b", "replyCount": 0, "viewCount": 1500, "createdUtc": "__RECENT__"
+          },
+          {
+            "id": "1900000000000000002", "url": "https://twitter.com/someone/status/1900000000000000002?s=20&t=abc",
+            "text": "got my lip filler today, 10/10 would do again",
+            "authorName": "dee", "replyCount": 1, "viewCount": 90, "createdUtc": "__RECENT__"
+          }
+        ]
+      }
+    }
+  }
+}
