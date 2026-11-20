@@ -231,6 +231,8 @@ textarea{width:100%;min-height:200px;font:inherit;color:inherit;background:var(-
 .flags span{font-size:12px;background:var(--warnbg);color:var(--warn);border-radius:4px;padding:1px 6px;margin-right:4px}
 .msg{font-size:14px;margin:8px 0;padding:8px 12px;border-radius:8px;background:var(--sel)}
 .empty{color:var(--muted);padding:30px 0;text-align:center}
+.dropped{margin:30px 0 0;opacity:.85}.dropped summary{cursor:pointer;font-weight:600}.dropped .drop{padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
+.goal{font-weight:600}
 </style></head><body><div class="wrap" id="app"><p class="sub">Loading…</p></div><div class="bar" id="bar" hidden></div>
 <script>
 var Q = new URLSearchParams(location.search), T = Q.get('t'), VIEW = Q.get('view') || 'results';
@@ -249,14 +251,18 @@ function badge(id){var s=st(id);if(!s||s==='todo')return '';var w={ready:'draft 
 function nav(){var n=S.desk.selected.length;return '<nav>'+[['results','Search results ('+S.run.posts.length+')'],['leads','Leads in comments ('+S.run.leads.length+')'],['reply','Reply desk'+(n?' ('+n+')':'')]].map(function(v){return '<a href="?t='+T+'&view='+v[0]+'" class="'+(v[0]===VIEW?'on':'')+'">'+esc(v[1])+'</a>'}).join('')+'</nav>'}
 function groups(list){var g={};list.forEach(function(x){(g[x.platform]=g[x.platform]||[]).push(x)});return g}
 function itemHtml(x,kind){var u=link(x.url);
-  var meta=kind==='post'?[typeof x.comments==='number'?x.comments+(x.platform==='quora'?' answer':' repl')+(x.platform==='quora'?(x.comments===1?'':'s'):(x.comments===1?'y':'ies')):'',x.group||'',x.author?'by '+x.author:'',x.postedAt?String(x.postedAt).slice(0,10):'',x.foundVia?'“'+x.foundVia+'”':''].filter(Boolean).join(' · ')
+  var meta=kind==='post'?[typeof x.comments==='number'?x.comments+(x.platform==='quora'?' answer':' repl')+(x.platform==='quora'?(x.comments===1?'':'s'):(x.comments===1?'y':'ies')):'',x.group||'',x.author?'by '+x.author:'',x.postedAt?String(x.postedAt).slice(0,10):'',x.foundVia?'“'+x.foundVia+'”':'',x.asks?'asks for something: a lead':''].filter(Boolean).join(' · ')
     :[x.author||'someone',typeof x.score==='number'?'score '+x.score:'',x.postedAt?String(x.postedAt).slice(0,10):''].filter(Boolean).join(' · ');
   return '<label class="item" data-row="'+esc(x.id)+'"><input type="checkbox" data-id="'+esc(x.id)+'"><div class="body">'
     +(kind==='post'?(u?'<a class="txt" href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(clip(x.text,400))+'</a>':'<span class="txt">'+esc(clip(x.text,400))+'</span>'):'<span class="txt">'+esc(clip(x.text,800))+'</span>')
     +'<div class="meta">'+esc(meta)+'<span data-badge="'+esc(x.id)+'"></span>'+((x.reasons||[]).length?' · '+esc(x.reasons.join(', ')):'')+'</div></div></label>'}
-function buildResults(){var dp=((S.run.dropped||{}).posts||[]).length,g=groups(S.run.posts),h=nav()+'<h1>Search results</h1><p class="sub">'+esc((S.run.lines||[]).join(' · '))+'</p>'+(dp?'<p class="sub">'+S.run.posts.length+' posts shown. Your AI agent dropped '+dp+' that were not really about your business (off-topic, too far away, or ads by sellers and other fitters).</p>':'')+'<p class="sub">Tick the posts you want to answer, then choose below how the replies get written. You check and post every reply yourself.</p>';
+function buildResults(){var dp=((S.run.dropped||{}).posts||[]).length,g=groups(S.run.posts),h=nav()+'<h1>Search results</h1><p class="sub">'+(S.run.review==='agent'?'What the search found, before your AI agent&#39;s check: ':'What the search found: ')+esc((S.run.lines||[]).join(' · '))+'</p>'+(dp?'<p class="sub">'+S.run.posts.length+' posts shown. Your AI agent dropped '+dp+' that were not really about your business (off-topic, too far away, or ads by sellers and other fitters).</p>':'')+(S.run.goalText?'<p class="sub goal">'+esc(S.run.goalText)+'</p>':'')+'<p class="sub">Tick the posts you want to answer, then choose below how the replies get written. You check and post every reply yourself.</p>';
   Object.keys(g).forEach(function(p){h+='<div class="sec"><h2>'+esc(LABELS[p]||p)+' <span class="note">'+g[p].length+' post'+(g[p].length===1?'':'s')+'</span></h2><label class="all"><input type="checkbox" data-all="'+esc(g[p].map(function(x){return x.id}).join(','))+'"> Select all on '+esc(LABELS[p]||p)+'</label></div>'+g[p].map(function(x){return itemHtml(x,'post')}).join('')});
-  if(!S.run.posts.length)h+='<p class="empty">No posts in this search.</p>';app.innerHTML=h}
+  if(!S.run.posts.length)h+='<p class="empty">No posts left in this search.</p>';
+  var di=(S.run.droppedItems||{}).posts||[];
+  if(di.length){var dg=groups(di);h+='<details class="dropped"><summary>Dropped by your AI agent: '+di.length+' post'+(di.length===1?'':'s')+' ('+Object.keys(dg).map(function(p){return esc(LABELS[p]||p)+' '+dg[p].length}).join(', ')+')</summary><p class="sub">Not really about your business: off-topic, too far away, or ads by sellers and other fitters. Shown so you can see what was left out.</p>'
+    +Object.keys(dg).map(function(p){return '<h2>'+esc(LABELS[p]||p)+' <span class="note">'+dg[p].length+' dropped</span></h2>'+dg[p].map(function(x){var t=esc(String(x.text||'(no text)').replace(/\s+/g,' ').slice(0,220));return '<div class="drop">'+(/^https?:\/\//.test(x.url||'')?'<a href="'+esc(x.url)+'" target="_blank" rel="noopener noreferrer">'+t+'</a>':t)+'</div>'}).join('')}).join('')+'</details>'}
+  app.innerHTML=h}
 function buildLeads(){var byPost={};S.run.leads.forEach(function(l){(byPost[l.postId]=byPost[l.postId]||[]).push(l)});
   var posts=S.run.posts.filter(function(p){return byPost[p.id]}),g=groups(posts);
   var dl=((S.run.dropped||{}).leads||[]).length,cf=S.run.commentsFound;

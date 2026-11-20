@@ -48,7 +48,7 @@ const QUESTION = `<!doctype html><html><body>
     <div class="spacing_log_answer_content">We painted our living room last spring and it looked lovely.</div></div>
   </body></html>`;
 
-async function runWith(html, { target, idleMin = 10, keywords = ['new kitchen cost', 'kitchen fitter'], withComments = false }) {
+async function runWith(html, { target, idleMin = 10, keywords = ['new kitchen cost', 'kitchen fitter'], withComments = false, known = null }) {
   const pp = require('puppeteer-core');
   const browser = await pp.launch({ headless: true, executablePath: exe, defaultViewport: { width: 1000, height: 700 } });
   try {
@@ -60,7 +60,7 @@ async function runWith(html, { target, idleMin = 10, keywords = ['new kitchen co
     const log = console.log; console.log = () => {};
     try {
       return await cb.runJobs({ browser, page, jobs, days: 30, scrolls: 1, pace: FAST, opts: {}, done: new Set(), sweepId: 'test', skipped: [], target, idleMin, terms: keywords,
-        withComments, cfg: { keywords, offerings: ['kitchen fitting'], minScore: 4 } });
+        withComments, cfg: { keywords, offerings: ['kitchen fitting'], minScore: 4 }, known });
     } finally { console.log = log; }
   } finally { await browser.close(); }
 }
@@ -112,3 +112,55 @@ test('comments: each post with answers is opened and the answers asking for the 
   assert.ok(r.lines.some((l) => /comments read on 2 of 2 posts with replies: 4 comments, 2 potential leads/.test(l)), r.lines.join(' | '));
 });
 
+
+test('lead goal: the next round searches deeper, skipping every post already found, and its posts get the next ids', skipNoBrowser, async () => {
+  const review = await import(pathToFileURL(path.join(SCRIPTS, 'review.js')).href);
+  const html = searchPage({ first: 4, more: 4, max: 60 });
+  const r1 = await runWith(html, { target: 6 });
+  const run1 = review.dropFromRun(review.makeRun(r1, { review: 'agent', goal: { target: 3, maxHours: 2, search: {} } }), ['p6']);
+  const known = new Set([...run1.posts, ...run1.droppedItems.posts].map((p) => p.url));
+  assert.equal(known.size, 6);
+  const r2 = await runWith(html, { target: 6, known });
+  const urls2 = r2.found.quora.map((p) => p.url);
+  assert.equal(urls2.length, 6);
+  assert.ok(urls2.every((u) => !known.has(u)), 'nothing from round 1 comes back, kept or dropped');
+  const { run, posts } = review.mergeRound(run1, r2, 2);
+  assert.deepEqual(posts.map((p) => p.id), ['p7', 'p8', 'p9', 'p10', 'p11', 'p12'], 'ids continue after the dropped p6');
+  assert.equal(run.goal.rounds, 2);
+  assert.ok(run.lines.some((l) => /^Round 2: Quora: 6 of 6 posts/.test(l)));
+});
+
+test('lead goal: a round shows its progress on the form tab, searches in a new tab and adds what it finds to the run', skipNoBrowser, async () => {
+  const review = await import(pathToFileURL(path.join(SCRIPTS, 'review.js')).href);
+  const pp = require('puppeteer-core');
+  const html = searchPage({ first: 4, more: 4, max: 60 });
+  const r1 = await runWith(html, { target: 4, keywords: ['new kitchen cost'] });
+  const run1 = review.makeRun(r1, { review: 'agent', goal: { target: 5, maxHours: 2,
+    search: { platforms: ['quora'], keywords: ['new kitchen cost'], groups: [], days: 30, pace: 'normal', perPlatform: 3, idleMinutes: 5, scrolls: 1 } } });
+  fs.writeFileSync(path.join(ws.lf, 'config.json'), JSON.stringify({ business: { name: 'Oakline Kitchens', location: 'Leeds' }, keywords: ['new kitchen cost', 'kitchen fitter'], offerings: ['kitchen fitting'], minScore: 4 }));
+  const browser = await pp.launch({ headless: true, executablePath: exe, defaultViewport: { width: 1000, height: 700 } });
+  const body = (u) => (/\/search\?/.test(u) ? html : new URL(u).pathname.length > 1 ? QUESTION : '<html><body>home</body></html>');
+  // every tab the round opens gets the sample pages; the round's own form page is let through
+  browser.on('targetcreated', async (t) => {
+    const p = await t.page().catch(() => null);
+    if (!p) return;
+    await p.setRequestInterception(true).catch(() => {});
+    p.on('request', (r) => (/^http:\/\/127\.0\.0\.1/.test(r.url()) ? r.continue() : r.isNavigationRequest() ? r.respond({ status: 200, contentType: 'text/html', body: body(r.url()) }) : r.abort()));
+  });
+  const formTab = (await browser.pages())[0];
+  await formTab.goto('about:blank');
+  const seen = [];
+  const watch = setInterval(async () => { for (const t of await browser.pages()) if (/127\.0\.0\.1/.test(t.url())) seen.push(await t.evaluate(() => document.body.innerText).catch(() => '')); }, 300);
+  const log = console.log; console.log = () => {};
+  let out;
+  try {
+    // a round is slow on purpose (the pace); the test makes it quick
+    out = await cb.goalRound(run1, { 'no-minimize': true }, { browser, pace: FAST });
+  } finally { console.log = log; clearInterval(watch); await browser.close(); }
+  assert.equal(out.posts.length, 3, 'three new posts, as many as one round asks for');
+  assert.ok(out.posts.every((p) => !run1.posts.some((q) => q.url === p.url)), 'round 1 posts are skipped');
+  assert.deepEqual(out.posts.map((p) => p.id), ['p5', 'p6', 'p7']);
+  assert.ok(out.leads.length >= 1 && out.leads.every((l) => /^c\d+$/.test(l.id) && out.posts.some((p) => p.id === l.postId)), 'comment leads of the new posts, with ids');
+  assert.equal(out.run.goal.rounds, 2);
+  assert.ok(seen.some((t) => /Lead goal: 4 of 5 leads/.test(t)), 'the progress page shows the goal (the four questions found so far ask: they count)');
+});

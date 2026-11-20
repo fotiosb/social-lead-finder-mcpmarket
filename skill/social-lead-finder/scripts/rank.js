@@ -44,14 +44,30 @@ function matches(re, text) {
 const STOP = new Set(['and', 'for', 'the', 'with', 'from', 'your', 'you', 'how', 'what', 'best', 'near', 'into', 'about']);
 const SMALL = new Set([...STOP, 'a', 'an', 'to', 'of', 'in', 'on', 'at', 'by', 'or', 'if', 'it', 'its', 'is', 'are', 'was', 'be', 'my', 'our', 'i', 'me', 'we',
   'should', 'would', 'could', 'can', 'do', 'does', 'did', 'this', 'that', 'these', 'those', 'much', 'many', 'some', 'any', 'as', 'so', 'than', 'their', 'they']);
+// A comment is a lead only when the commenter asks for something themselves: a recommendation, a
+// price, where to get it. Rhetorical questions and advice (most Quora answers) are not leads.
+export const ASKS = /\b(?:can|could) (?:any|some)one\b|\bdoes anyone\b|\banyone (?:know|recommend|got|have|used)\b|\brecommend(?:ation)?s?\b|\blooking for\b|\bneed (?:a|an|one|someone|help|to find)\b|\bhow much (?:did|does|do|would|was|is|are|for|to)\b|\bwhat (?:did|does|do|would) (?:it|that|this|yours|they) cost\b|\bwhere (?:did|can|do|could|would) (?:you|i|we)\b|\bwho (?:did|do|does|fitted|made|installed) (?:you|yours|your|it|this)\b|\b(?:quote|quotes|price|prices|pricing)\b|\bdm me\b|\binterested\b|\bwant (?:one|this|that|the same)\b/i;
+/**
+ * A post asks for something itself when it uses the same words as a comment lead, or opens with a
+ * question ("How much does a new kitchen installation cost in Oxfordshire?"). Such posts count as
+ * leads too (the lead goal); sellers' rhetorical questions are for the AI agent's check to drop.
+ */
+export function postAsks(text) {
+  const t = String(text || '').trim();
+  const first = (t.split(/\n|(?<=[.!?])\s/)[0] || '').trim();
+  return ASKS.test(t.slice(0, 600)) || /\?$/.test(first);
+}
 export const MAX_GAP = 2;
 const stem = (w) => (w.length > 5 ? w.replace(/(ies|es|s|ing|ed|ers|er)$/, '') : w);
 /** "sinks" -> "sink", "taxes" -> "tax", "bodies" -> "body"; "glass" and short words stay. */
 export const singular = (w) => (w.length <= 3 ? w : /ies$/.test(w) ? `${w.slice(0, -3)}y` : /(ches|shes|sses|xes|zes)$/.test(w) ? w.slice(0, -2) : /[^su]s$/.test(w) ? w.slice(0, -1) : w);
-/** The same word in singular or plural, or with a simple ending ("fitter" ~ "fitters", "sinks" ~ "sink"). */
+/** The same word in singular or plural, or with a simple ending ("fitter" ~ "fitters", "sinks" ~ "sink"; not "fitter" ~ "fitted"). */
 const sameWord = (w, tok) => {
   const b = singular(tok); const st = stem(tok);
-  return w === tok || w === b || w === `${b}s` || w === `${b}es` || (b.endsWith('y') && w === `${b.slice(0, -1)}ies`) || (st.length >= 4 && w.startsWith(st));
+  if (w === tok || w === b || w === `${b}s` || w === `${b}es` || (b.endsWith('y') && w === `${b.slice(0, -1)}ies`)) return true;
+  if (st.length < 4 || !w.startsWith(st)) return false;
+  // a person who does it ("fitter") is not the thing done ("fitted", "fitting"): only fitter / fitters
+  return /^ers?$/.test(tok.slice(st.length)) ? /^ers?$/.test(w.slice(st.length)) : true;
 };
 const tokensOf = (k) => (k.match(/[\p{L}\p{N}]+/gu) || []).filter((w) => !STOP.has(w));
 

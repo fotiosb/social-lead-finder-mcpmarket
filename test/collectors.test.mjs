@@ -245,6 +245,9 @@ test('pageWall: login pages and security checks are spotted, normal pages are no
   assert.equal(await inPage('https://www.reddit.com/search/?q=x', '<html><head><title></title></head><body>You\'ve been blocked by network security.</body></html>', cb.pageWall), 'check');
   const many = Array.from({ length: 50 }, (_, i) => `<a href="/r/a/comments/${i}/">post ${i} about unusual activity</a>`).join('');
   assert.equal(await inPage('https://www.reddit.com/search/?q=x', `<html><head><title>Reddit</title></head><body>${many}</body></html>`, cb.pageWall), null);
+  // a Cloudflare check box laid over a normal page full of links
+  assert.equal(await inPage('https://www.quora.com/search?q=x', `<html><head><title>Quora</title></head><body>${many}<iframe src="https://challenges.cloudflare.com/cdn-cgi/challenge-platform/x" style="width:300px;height:65px"></iframe></body></html>`, cb.pageWall), 'check');
+  assert.equal(await inPage('https://www.quora.com/search?q=x', `<html><head><title>Quora</title></head><body>${many}<iframe src="https://challenges.cloudflare.com/x" style="width:0;height:0"></iframe></body></html>`, cb.pageWall), null, 'a hidden one is not a check');
 });
 
 // ------------------------------------------------------------ ScrapeCreators ----
@@ -362,4 +365,28 @@ test('facebookFromJson: posts from Facebook\'s page data (link, text, author, gr
   assert.equal(items.length, 1);
   assert.deepEqual(items[0], { platform: 'facebook', url: 'https://www.facebook.com/groups/188090519269325/posts/1470423121036052/', text: 'Can anyone recommend a kitchen fitter in Leeds?',
     author: 'Sam Lee', group: 'Leeds Home Owners', comments: 4, postedAt: new Date(1779991910 * 1000).toISOString() });
+});
+
+test('the form and the reply desk pages are valid JavaScript (a broken page shows "Loading..." forever)', async () => {
+  const form = await import(pathToFileURL(path.join(SCRIPTS, 'form.js')).href);
+  const desk = await import(pathToFileURL(path.join(SCRIPTS, 'desk.js')).href);
+  const f = await form.startForm({ phase: 'checking' }, {});
+  const d = await desk.startDesk(() => ({}), () => ({}));
+  try {
+    for (const url of [f.url, d.url('results')]) {
+      const html = await (await fetch(url)).text();
+      const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+      assert.ok(scripts.length, url);
+      for (const js of scripts) assert.doesNotThrow(() => new Function(js), url);
+    }
+  } finally { await f.close(); await d.close(); }
+});
+
+test('firstChoice: the form remembers "Not this time" instead of falling back to web search', () => {
+  const last = { platforms: ['tiktok'], notThisTime: ['reddit'] };
+  assert.equal(cb.firstChoice('tiktok', { pre: last.platforms, last, source: 'browser' }), 'search');
+  assert.equal(cb.firstChoice('reddit', { pre: last.platforms, last, source: 'web' }), 'skip', 'chosen "Not this time" last time');
+  assert.equal(cb.firstChoice('x', { pre: last.platforms, last, source: 'web' }), 'web', 'never chosen on the form: its saved source');
+  assert.equal(cb.firstChoice('reddit', { pre: [], last, source: 'web', fromCommand: true }), 'web', 'platforms named on the command start fresh');
+  assert.equal(cb.firstChoice('instagram', { pre: ['instagram'], last: {}, source: 'browser' }), 'skip', 'a risky platform needs its risk accepted');
 });

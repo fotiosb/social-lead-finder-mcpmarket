@@ -239,3 +239,10 @@ test('scoreItem: plain statements are not leads, even with no replies', () => {
   assert.ok(ask.score >= say.score + 5, `ask ${ask.score} vs statement ${say.score}`);
   assert.ok(say.score < cfg.minScore, `statement score ${say.score}`);
 });
+
+test('keywordHits: "kitchen fitter" is not "fitted kitchen" (a person who does it is not the thing done)', () => {
+  const k = ['kitchen fitter'];
+  assert.deepEqual(rank.keywordHits('Newly furnished 1 bedroom with a fitted kitchen, Nairobi', k), []);
+  assert.deepEqual(rank.keywordHits('Our kitchen fitting went well', k), []);
+  assert.deepEqual(rank.keywordHits('Any good kitchen fitters near Leeds?', k), ['kitchen fitter']);
+});

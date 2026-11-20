@@ -173,3 +173,97 @@ test('report: the agent lists the last run, drops off-topic ids, and the pages a
     assert.ok(fs.existsSync(path.join(ws.lf, 'leads.html')) && fs.existsSync(path.join(ws.lf, 'results.html')));
   } finally { process.chdir(cwd); ws.cleanup(); }
 });
+
+test('report: the agent\'s web search results join the run with ids, are checked first, then appear on the pages', async () => {
+  const ws = workspace({ withRaw: false });
+  const cwd = process.cwd();
+  try {
+    const cfgFile = path.join(ws.lf, 'config.json');
+    fs.writeFileSync(cfgFile, JSON.stringify({ business: { name: 'Oakline Kitchens', location: 'Leeds' }, keywords: ['kitchen fitter', 'new kitchen cost'], lastSearch: { keywords: ['kitchen fitter'], days: 45 } }));
+    process.chdir(ws.dir);
+    review.saveRun(review.makeRun(RESULT, { review: 'agent' }));
+    process.chdir(cwd);
+    fs.mkdirSync(path.join(ws.lf, 'raw'), { recursive: true });
+    fs.writeFileSync(path.join(ws.lf, 'raw', 'reddit-web-1.json'), JSON.stringify({ source: 'web-search', platform: 'reddit', query: 'site:reddit.com "kitchen fitter"', results: [
+      { url: 'https://www.reddit.com/r/Leeds/comments/w1/any_good_kitchen_fitter/', title: 'Any good kitchen fitter in Leeds? : r/Leeds', snippet: 'Looking for a recommendation' },
+      { url: 'https://www.reddit.com/r/x/comments/w2/cats/', title: 'My cat sleeps all day', snippet: 'Pictures' },
+      { url: POST.url, title: 'the same post the browser found', snippet: 'kitchen fitter' },
+    ] }));
+    // the agent opens the pages without having listed the run: it is shown the new result first
+    let r = await run('collect-browser.js', ['report', '--drop', 'p2', '--no-open'], { cwd: ws.dir });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Added 1 web search result your AI agent saved: p3/);
+    assert.match(r.stdout, /REVIEW NEEDED: 1 new web search result/);
+    assert.match(r.stdout, /p3 \[\? replies, web search, asks\] Any good kitchen fitter in Leeds\?/);
+    assert.ok(!fs.existsSync(path.join(ws.lf, 'results.html')), 'pages wait for the check');
+    r = await run('collect-browser.js', ['report', '--no-open'], { cwd: ws.dir });
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /REVIEW NEEDED|Added/, 'each web file is read once');
+    const saved = JSON.parse(fs.readFileSync(path.join(ws.lf, 'last-run.json'), 'utf8'));
+    assert.deepEqual(saved.posts.map((p) => p.id), ['p1', 'p3'], 'p2 dropped, the web result kept');
+    assert.match(saved.lines.join('\n'), /Web search by your AI agent: Reddit 1/);
+    assert.match(fs.readFileSync(path.join(ws.lf, 'results.html'), 'utf8'), /Any good kitchen fitter in Leeds/);
+  } finally { process.chdir(cwd); ws.cleanup(); }
+});
+
+test('lead goal: where it stands, and why it stops', () => {
+  const now = Date.parse('2026-11-20T12:00:00Z');
+  const base = review.makeRun(RESULT, { review: 'agent', goal: { target: 3, maxHours: 3, search: { keywords: ['kitchen fitter'] } } });
+  const at = (h) => new Date(now - h * 3600000).toISOString();
+  const g = (run) => review.goalStatus(run, now);
+  assert.equal(review.goalStatus(review.makeRun(RESULT)), null, 'no goal set');
+  assert.equal(g({ ...base, goal: { ...base.goal, startedAt: at(1) } }).why, 'reached', 'an asking post and two comment leads: three kept, three wanted');
+  const ws = workspace({ withRaw: false }); const cwd = process.cwd(); process.chdir(ws.dir);
+  let one; try { one = review.dropFromRun(base, ['c2']); } finally { process.chdir(cwd); ws.cleanup(); }
+  let s = g({ ...one, goal: { ...one.goal, startedAt: at(1) } });
+  assert.equal(s.open, true);
+  assert.match(s.text, /Lead goal: 2 of 3 leads kept after your AI agent's check \(1 asking post, 1 in comments\), after 1 round\./);
+  assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(4) } }).why, 'time');
+  assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(1), rounds: 3, lastNew: 0 } }).why, 'exhausted');
+  assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(1), stopped: true } }).why, 'stopped');
+  assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(1), rounds: review.GOAL_MAX_ROUNDS } }).why, 'rounds');
+});
+
+test('results page: what the AI agent dropped is listed per platform, folded', () => {
+  const ws = workspace({ withRaw: false });
+  const cwd = process.cwd();
+  try {
+    process.chdir(ws.dir);
+    const run = review.dropFromRun(review.makeRun(RESULT, { review: 'agent' }), ['p2']);
+    assert.equal(run.droppedItems.posts[0].text, 'Landlord asks about a new roof or kitchen cost');
+    review.writeReports(run);
+    const html = fs.readFileSync(path.join(ws.lf, 'results.html'), 'utf8');
+    assert.match(html, /<details class="dropped"><summary>Dropped by your AI agent: 1 post \(Reddit 1\)/);
+    assert.match(html, /Landlord asks about a new roof/);
+  } finally { process.chdir(cwd); ws.cleanup(); }
+});
+
+test('report and the lead goal: only the check right after a search goes on searching; --stop-goal ends it and the pages say so', async () => {
+  const ws = workspace({ withRaw: false });
+  const cwd = process.cwd();
+  try {
+    process.chdir(ws.dir);
+    const run1 = review.makeRun(RESULT, { review: 'agent', goal: { target: 5, maxHours: 3, search: { platforms: ['reddit'], keywords: ['kitchen fitter'] } } });
+    review.saveRun(run1); // as a search leaves it, but not waiting for the agent's check (it was opened again later)
+    process.chdir(cwd);
+    let r = await run('collect-browser.js', ['report', '--no-open'], { cwd: ws.dir });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Lead goal: 3 of 5 leads kept after your AI agent's check \(1 asking post, 2 in comments\), after 1 round\./);
+    assert.doesNotMatch(r.stdout, /Searching round/, 'opening the pages again later never starts a search');
+    process.chdir(ws.dir); review.saveRun({ ...review.loadRun(), goal: { ...review.loadRun().goal, awaiting: true } }); process.chdir(cwd);
+    r = await run('collect-browser.js', ['report', '--drop', 'c2', '--stop-goal', '--no-open'], { cwd: ws.dir });
+    assert.equal(r.status, 0, r.stderr);
+    assert.doesNotMatch(r.stdout, /Searching round/);
+    assert.match(r.stdout, /Lead goal: 2 of 5 leads .*\(stopped by you\)/);
+    assert.match(fs.readFileSync(path.join(ws.lf, 'results.html'), 'utf8'), /Lead goal: 2 of 5 leads kept after your AI agent&#39;s check \(1 asking post, 1 in comments\), after 1 round \(stopped by you\)/);
+  } finally { process.chdir(cwd); ws.cleanup(); }
+});
+
+test('asking posts count as leads; the AI agent can correct which posts ask', () => {
+  const run = review.makeRun(RESULT, { review: 'agent' });
+  assert.deepEqual(run.posts.map((p) => !!p.asks), [true, false], '"Kitchen fitter recommendations in Leeds?" asks; a statement does not');
+  assert.equal(review.leadCount(run), 3);
+  const fixed = review.markAsking(run, ['p2'], ['p1']);
+  assert.deepEqual(fixed.posts.map((p) => !!p.asks), [false, true]);
+  assert.throws(() => review.markAsking(run, ['p9']), /Unknown post id/);
+});

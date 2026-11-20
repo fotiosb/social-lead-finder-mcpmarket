@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { normaliseUrl, offTopicKey } from './rank.js';
+import { normaliseUrl, offTopicKey, collectRecords, normaliseRecord, onTopic, topicTerms, postAsks } from './rank.js';
 
 const isMain = () => !!process.argv[1] && path.resolve(fileURLToPath(import.meta.url)).toLowerCase() === path.resolve(process.argv[1]).toLowerCase();
 const DIR = path.resolve('leadfinder');
@@ -166,13 +166,16 @@ ul{list-style:none;margin:0;padding:0}.item{background:var(--card);border:1px so
 .item a{color:var(--accent);text-decoration:none;font-weight:500}.item a:hover{text-decoration:underline}
 .meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:4px}.host{margin-left:auto}
 .empty{color:var(--muted);padding:30px 0;text-align:center}[hidden]{display:none!important}
+.dropped{margin:30px 0 0;opacity:.8}.dropped summary{cursor:pointer;font-weight:600}
 </style></head><body><div class="wrap">
 <h1>${escHtml(meta.title || 'Search results')}</h1>
 <p class="sub">${escHtml(String(meta.generated || new Date().toISOString()).replace('T', ' ').slice(0, 16))} UTC · ${total} post${total === 1 ? '' : 's'} found, off-topic ones already dropped. Click a post to open it in a new tab. Nothing is posted automatically.</p>
 <p class="sub">These are the raw finds, before ranking. Your AI agent ranks them next and drafts replies for the best ones.</p>
-${meta.lines?.length ? `<div class="lines">${meta.lines.map((l) => `<p>${escHtml(l)}</p>`).join('')}</div>` : ''}
+${meta.lines?.length ? `<div class="lines"><p><b>What the search found${meta.review === 'agent' ? ", before your AI agent's check" : ''}:</b></p>${meta.lines.map((l) => `<p>${escHtml(l)}</p>`).join('')}${meta.dropped ? `<p><b>Shown here:</b> ${meta.shown} post${meta.shown === 1 ? '' : 's'}; your AI agent dropped ${meta.dropped} that were not really about your business.</p>` : ''}</div>` : ''}
 ${total ? `<div class="bar"><input id="q" type="search" placeholder="Filter by words…" aria-label="Filter by words"><select id="p" aria-label="Platform"><option value="">All platforms</option>${groups.map(([p]) => `<option value="${escHtml(p)}">${escHtml(LABELS[p] || p)}</option>`).join('')}</select></div>` : ''}
+${meta.goal ? `<p class="sub"><b>${escHtml(meta.goal)}</b></p>` : ''}
 ${groups.map(([p, items]) => `<section data-p="${escHtml(p)}"><h2>${escHtml(LABELS[p] || p)} · ${items.length}</h2><ul>${items.map((it) => card(p, it)).join('')}</ul></section>`).join('\n')}
+${meta.droppedItems?.length ? `<details class="dropped"><summary>Dropped by your AI agent: ${meta.droppedItems.length} post${meta.droppedItems.length === 1 ? '' : 's'} (${Object.entries(meta.droppedItems.reduce((o, it) => ({ ...o, [it.platform]: (o[it.platform] || 0) + 1 }), {})).map(([p, k]) => `${LABELS[p] || p} ${k}`).join(', ')})</summary><p class="sub">Not really about your business: off-topic, too far away, or ads by sellers and other fitters. Shown here so you can see what was left out.</p>${Object.entries(meta.droppedItems.reduce((o, it) => ({ ...o, [it.platform]: [...(o[it.platform] || []), it] }), {})).map(([p, items]) => `<h2>${escHtml(LABELS[p] || p)} · ${items.length} dropped</h2><ul>${items.map((it) => card(p, it)).join('')}</ul>`).join('')}</details>` : ''}
 <p class="empty" id="none"${total ? ' hidden' : ''}>${total ? 'No post matches the filter.' : 'Nothing was found this time.'}</p>
 </div><script>
 const q=document.getElementById('q'),p=document.getElementById('p');
@@ -195,18 +198,118 @@ const clip = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined && o[k] !== null && o[k] !== '').map((k) => [k, o[k]]));
 
 /** Builds the run record from the search loop's result ({found, leads, lines}). */
-export function makeRun({ found = {}, leads = [], lines = [], commentsRead = 0, commentsFound = 0 } = {}, { review = 'none', title = 'Search results' } = {}) {
+export function makeRun({ found = {}, leads = [], lines = [], commentsRead = 0, commentsFound = 0 } = {}, { review = 'none', title = 'Search results', goal = null } = {}) {
   const posts = []; const idOf = new Map();
   for (const [platform, items] of Object.entries(found)) {
     for (const it of items || []) {
       const id = `p${posts.length + 1}`;
       idOf.set(it.url, id);
-      posts.push({ id, platform, ...pick(it, ['url', 'text', 'comments', 'views', 'postedAt', 'author', 'group', 'foundVia']) });
+      posts.push({ id, platform, ...pick(it, ['url', 'text', 'comments', 'views', 'postedAt', 'author', 'group', 'foundVia']), ...(postAsks(it.text) ? { asks: true } : {}) });
     }
   }
   const outLeads = leads.map((l, i) => ({ id: `c${i + 1}`, postId: idOf.get(l.post.url) || null, platform: l.platform,
     ...pick(l.comment, ['url', 'text', 'author', 'postedAt', 'comments', 'score', 'reasons']) })).filter((l) => l.postId);
-  return { at: new Date().toISOString(), title, review, reviewed: review !== 'agent', lines, commentsRead, commentsFound, posts, leads: outLeads, dropped: { posts: [], leads: [] } };
+  return { at: new Date().toISOString(), title, review, reviewed: review !== 'agent', lines, commentsRead, commentsFound, posts, leads: outLeads,
+    dropped: { posts: [], leads: [] }, droppedItems: { posts: [], leads: [] }, ...(goal?.target ? { goal: { rounds: 1, startedAt: new Date().toISOString(), ...goal } } : {}) };
+}
+
+const POST_KEYS = ['url', 'text', 'comments', 'views', 'postedAt', 'author', 'group', 'foundVia'];
+const LEAD_KEYS = ['url', 'text', 'author', 'postedAt', 'comments', 'score', 'reasons'];
+const highest = (ids, letter) => Math.max(0, ...ids.filter((id) => String(id).startsWith(letter)).map((id) => Number(String(id).slice(1)) || 0));
+
+/**
+ * Adds one more round of the search (the lead goal) to the run: new posts and leads get the next
+ * ids (p32, c4, ...), never reused even when earlier ones were dropped.
+ */
+export function mergeRound(run, result, round) {
+  let n = highest([...run.posts.map((p) => p.id), ...(run.dropped?.posts || [])], 'p');
+  let m = highest([...run.leads.map((l) => l.id), ...(run.dropped?.leads || [])], 'c');
+  const posts = []; const idOf = new Map();
+  for (const [platform, items] of Object.entries(result.found || {})) {
+    for (const it of items || []) { const id = `p${++n}`; idOf.set(it.url, id); posts.push({ id, platform, round, ...pick(it, POST_KEYS), ...(postAsks(it.text) ? { asks: true } : {}) }); }
+  }
+  const leads = (result.leads || []).filter((l) => idOf.has(l.post.url))
+    .map((l) => ({ id: `c${++m}`, postId: idOf.get(l.post.url), platform: l.platform, round, ...pick(l.comment, LEAD_KEYS) }));
+  const next = { ...run, posts: [...run.posts, ...posts], leads: [...run.leads, ...leads],
+    lines: [...(run.lines || []), ...(result.lines || []).map((l) => `Round ${round}: ${l}`)],
+    commentsRead: (run.commentsRead || 0) + (result.commentsRead || 0), commentsFound: (run.commentsFound || 0) + (result.commentsFound || 0),
+    goal: { ...run.goal, rounds: round, lastNew: posts.length } };
+  return { run: next, posts, leads };
+}
+
+export const GOAL_MAX_ROUNDS = 12;
+
+/** Leads in a run: posts that ask for something themselves, plus the comments that do. */
+export const leadCount = (run) => run.posts.filter((p) => p.asks).length + run.leads.length;
+
+/** The AI agent's correction of which posts ask for something (`report --asking p3 --not-asking p7`). */
+export function markAsking(run, yes = [], no = []) {
+  const unknown = [...yes, ...no].filter((id) => !run.posts.some((p) => p.id === id));
+  if (unknown.length) throw new Error(`Unknown post id(s): ${unknown.join(', ')} (see report --list)`);
+  return { ...run, posts: run.posts.map(({ asks, ...p }) => (no.includes(p.id) ? p : yes.includes(p.id) || asks ? { ...p, asks: true } : p)) };
+}
+
+/**
+ * Where the lead goal stands: leads kept (after the AI agent's check, when it checks) against the
+ * target. It stays open until the target is reached, the time limit passes, a round finds no new
+ * post (the results ran out), GOAL_MAX_ROUNDS rounds were searched, or it is stopped.
+ */
+export function goalStatus(run, now = Date.now()) {
+  const g = run?.goal;
+  if (!g?.target) return null;
+  const kept = leadCount(run); const round = g.rounds || 1;
+  const asking = run.posts.filter((p) => p.asks).length;
+  const why = kept >= g.target ? 'reached' : g.stopped ? 'stopped'
+    : now - (Date.parse(g.startedAt) || now) > (g.maxHours || 4) * 3600000 ? 'time'
+      : round > 1 && g.lastNew === 0 ? 'exhausted' : round >= GOAL_MAX_ROUNDS ? 'rounds' : null;
+  const said = { reached: 'reached', stopped: 'stopped by you', time: `stopped: the ${g.maxHours || 4}-hour limit passed`,
+    exhausted: 'stopped: the last round found no new posts (try more keywords)', rounds: `stopped after ${GOAL_MAX_ROUNDS} rounds` }[why];
+  const checked = run.review === 'agent' ? ' kept after your AI agent\'s check' : '';
+  return { target: g.target, kept, round, open: !why, why,
+    text: `Lead goal: ${kept} of ${g.target} lead${g.target === 1 ? '' : 's'}${checked} (${asking} asking post${asking === 1 ? '' : 's'}, ${run.leads.length} in comments), after ${round} round${round === 1 ? '' : 's'}${said ? ` (${said})` : ''}.` };
+}
+
+const WEB_FILE = /^[a-z]+-web-.*\.json$/i;
+
+/**
+ * Adds the web search results your AI agent saved (raw/<platform>-web-<n>.json, SKILL.md step 4b)
+ * to the run, so they get ids, go through the same check and appear on the Search results page and
+ * in the reply desk like the browser's. Files from up to a day before the run count; each file is
+ * read once; posts already in the run, dropped as off-topic, not on topic, or older than the date
+ * window are left out. With the agent's check, new posts are `unchecked` until it has seen them.
+ */
+export function addWebResults(run, { now = Date.now() } = {}) {
+  const raw = path.join(here(), 'raw');
+  if (!run || !fs.existsSync(raw)) return { run, added: [] };
+  const since = (Date.parse(run.at) || now) - 24 * 3600000;
+  const done = new Set(run.webFiles || []);
+  const cfg = readJson(path.join(here(), 'config.json'), {});
+  const terms = topicTerms(cfg, cfg.lastSearch?.keywords || []);
+  const days = Number(cfg.lastSearch?.days || cfg.maxAgeDays || 0);
+  const off = new Set(readJson(OFF_TOPIC_FILE(), {}).posts || []);
+  const known = new Set(run.posts.map((p) => normaliseUrl(p.url) || p.url));
+  let n = Math.max(0, ...[...run.posts.map((p) => p.id), ...(run.dropped?.posts || [])].map((id) => Number(String(id).slice(1)) || 0));
+  const added = []; const files = [];
+  for (const f of fs.readdirSync(raw).sort()) {
+    const full = path.join(raw, f);
+    if (!WEB_FILE.test(f) || done.has(f) || fs.statSync(full).mtimeMs < since) continue;
+    let data; try { data = JSON.parse(fs.readFileSync(full, 'utf8')); } catch { continue; }
+    files.push(f);
+    for (const r of collectRecords(data)) {
+      const it = normaliseRecord(r, f);
+      if (it.kind !== 'post' || !it.url || known.has(it.url) || off.has(it.url) || !onTopic(it, terms)) continue;
+      const when = Date.parse(it.postedAt || '');
+      if (days && when && now - when > days * 86400000) continue;
+      known.add(it.url);
+      added.push({ id: `p${++n}`, platform: it.platform, url: it.url, text: it.text, comments: it.comments, views: it.views, postedAt: it.postedAt,
+        author: it.author, group: it.group, foundVia: 'web search', ...(postAsks(it.text) ? { asks: true } : {}), ...(run.review === 'agent' ? { unchecked: true } : {}) });
+    }
+  }
+  if (!files.length) return { run, added };
+  const per = {};
+  for (const p of added) per[p.platform] = (per[p.platform] || 0) + 1;
+  const line = `Web search by your AI agent: ${added.length ? Object.entries(per).map(([p, k]) => `${LABELS[p] || p} ${k}`).join(', ') : 'nothing new on topic'}`;
+  return { run: { ...run, webFiles: [...done, ...files], posts: [...run.posts, ...added], lines: [...(run.lines || []), line] }, added };
 }
 
 export const saveRun = (run) => { fs.mkdirSync(here(), { recursive: true }); writeJson(RUN_FILE(), run); return run; };
@@ -228,17 +331,18 @@ export function dropFromRun(run, ids) {
   off.comments = [...new Set([...(off.comments || []), ...leadsOut.filter((l) => !postsOut.some((p) => p.id === l.postId)).map((l) => offTopicKey(urlOf(l.postId), l.text))])];
   writeJson(OFF_TOPIC_FILE(), off);
   return { ...run, posts: run.posts.filter((p) => !want.has(p.id)), leads: run.leads.filter((l) => !leadsOut.includes(l)),
-    dropped: { posts: [...run.dropped.posts, ...postsOut.map((p) => p.id)], leads: [...run.dropped.leads, ...leadsOut.map((l) => l.id)] } };
+    dropped: { posts: [...run.dropped.posts, ...postsOut.map((p) => p.id)], leads: [...run.dropped.leads, ...leadsOut.map((l) => l.id)] },
+    droppedItems: { posts: [...(run.droppedItems?.posts || []), ...postsOut], leads: [...(run.droppedItems?.leads || []), ...leadsOut] } };
 }
 
 /** The run as text for the AI agent: every post and comment lead with its id, text and link. */
 export function runListing(run, log = console.log) {
   const byP = {};
   for (const p of run.posts) (byP[p.platform] ||= []).push(p);
-  log(`RESULTS (${run.posts.length} posts):`);
+  log(`RESULTS (${run.posts.length} posts; "asks" marks a post asking for something itself, which counts as a lead):`);
   for (const [platform, posts] of Object.entries(byP)) {
     log(`${LABELS[platform] || platform}:`);
-    for (const p of posts) log(`  ${p.id} [${typeof p.comments === 'number' ? `${p.comments} repl${p.comments === 1 ? 'y' : 'ies'}` : '? replies'}] ${clip(p.text, 140)} ${httpUrl(p.url) || ''}`.trimEnd());
+    for (const p of posts) log(`  ${p.id} [${typeof p.comments === 'number' ? `${p.comments} repl${p.comments === 1 ? 'y' : 'ies'}` : '? replies'}${p.foundVia === 'web search' ? ', web search' : ''}${p.asks ? ', asks' : ''}] ${clip(p.text, 140)} ${httpUrl(p.url) || ''}`.trimEnd());
   }
   log(`LEADS IN COMMENTS (${run.leads.length}):`);
   for (const l of run.leads) {
@@ -299,7 +403,8 @@ export function writeReports(run) {
   for (const p of run.posts) (found[p.platform] ||= []).push(p);
   const results = path.join(DIR, 'results.html');
   const leads = path.join(DIR, 'leads.html');
-  fs.writeFileSync(results, resultsHtml(found, { generated: run.at, lines: run.lines, title: run.title }));
+  fs.writeFileSync(results, resultsHtml(found, { generated: run.at, lines: run.lines, title: run.title, review: run.review, dropped: run.dropped?.posts?.length || 0, shown: run.posts.length,
+    droppedItems: run.droppedItems?.posts || [], goal: goalStatus(run)?.text || '' }));
   fs.writeFileSync(leads, leadsHtml(run));
   return { results, leads };
 }

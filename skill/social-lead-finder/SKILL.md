@@ -192,8 +192,29 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      so ranking never brings it back. `report --list` shows the run again (`--json` for data).
      Run `report` **in the background**: it keeps the reply desk open (step 7a) until the user
      closes it there or closes the window.
+   - **Lead goal.** When the user set one on the form ("keep searching until I have N leads"),
+     the listing ends with **LEAD GOAL** too. Leads are the comment leads plus the posts marked
+     `asks` (the post itself asks for something: a price, a recommendation, a question about
+     the work). Check the same way, and correct the marks where the words mislead, for example a
+     seller's rhetorical "How much do new cabinets cost?" you keep as a post but is not someone
+     asking: `--not-asking p21` (or `--asking p9` for one that asks without the usual words),
+     on the same `report` command as your drops. If fewer than N leads are left
+     after your drops, `report --drop ...` does not open the pages yet: it searches another round
+     (the same platforms and keywords, further down the results, skipping every post already
+     found, kept or dropped), which takes as long as a search, so run it in the background. It
+     then prints only that round's new posts and leads (new ids, such as `p32`, `c4`) and
+     **REVIEW NEEDED** again: check them and run `report --drop ...` again. This repeats until
+     N leads are kept, the user's hour limit passes, a round finds no new post, or 12 rounds
+     have run. Each time it prints where the goal stands, for example `Lead goal: 3 of 10 leads
+     kept after your AI agent's check, after 2 rounds`; pass that on. When a round finds little,
+     suggest related keywords to the user and, with their OK, add them for the next rounds with
+     `--add-keywords "a,b"`. `--stop-goal` ends the goal and opens the pages. Only the `report`
+     right after a search or a round goes on searching: running `report` again later just opens
+     the pages. Without `--review-first`, the rounds run straight on in the search itself. With
+     `--no-form`, set the goal with `--lead-target N --max-hours H`.
    - Then show the user a short version of both listings in the chat and say how many you
-     dropped and why, in one line. The pages are `leadfinder/results.html` and
+     dropped and why, in one line. The Search results page also lists, folded per platform,
+     what you dropped, so the user can see what was left out. The pages are `leadfinder/results.html` and
      `leadfinder/leads.html` (each post's leads fold open and shut).
    - **exit 5, FORM NOT SUBMITTED:** nothing was chosen within 30 minutes (`--form-timeout`).
      Ask whether to open it again.
@@ -238,6 +259,10 @@ tools ignore `site:`. Check that the results really are on that platform. Save e
  "results": [{"url": "...", "title": "...", "snippet": "...", "date": "<if shown>"}]}
 ```
 
+These results join the last search run: `node scripts/collect-browser.js report --list` shows
+them with ids (marked "web search") next to the browser's, so you check them the same way, and
+after `report` they are on the Search results page and in the reply desk. If you run `report`
+before listing them, it shows you the new ones first and opens the pages on the next `report`.
 If you have no web search tool, say so and offer the browser or the API for those platforms.
 For Quora, `node scripts/collect-browser.js quora-pages --from-raw` then opens the question
 pages it found (no login needed) and adds answer counts and related unanswered questions.
