@@ -14,7 +14,9 @@
 //      the same command again continues where it stopped. Or the user leaves that
 //      platform out (--skip, --logged-in-only) or moves it to web search (setup.js init --web).
 //      `check` shows which platforms are logged in first, so the user can pick from a list.
-//   4. Once the logins are there it minimizes the window and keeps going.
+//   4. Once the logins are there it minimizes the window and keeps going. Each platform is searched
+//      until it has the posts wanted, or no new post has turned up for the chosen minutes.
+//      Posts that are not about the keywords (rank.js keywordHits) are dropped as they are found.
 //   By default `search` starts with a form in that window (form.js, served on 127.0.0.1 only):
 //   every platform with its login status, and the user's choice of what to search this time.
 //
@@ -24,11 +26,23 @@
 //   node collect-browser.js plan    [--platforms a,b] [--skip a,b] [--keywords "a,b"]   what will happen (no browser)
 //   node collect-browser.js check   [--platforms a,b] [--json]   which are logged in (no search); at a terminal, pick and start
 //   node collect-browser.js search  opens the search form in the window (the default): the user picks the
-//                                   platforms (logged in or not), keywords, days and pace; logs in; then it searches.
+//                                   platforms (logged in or not), keywords, days, pace, posts wanted per platform and
+//                                   minutes without a new post before a platform stops; logs in; then it searches.
+//                                   The form starts from the last search's settings (kept in config.json lastSearch).
 //                                   [--platforms a,b] pre-ticks; [--form-timeout 30] [--login-timeout 30] minutes
 //   node collect-browser.js search --no-form  runs straight from the options (fallback):
 //                                   [--platforms a,b] [--skip a,b] [--logged-in-only] [--keywords "a,b"] [--days N]
 //                                   [--max-keywords 5] [--scrolls 4] [--pace normal|slow] [--wait-for-login M]
+//                                   [--per-platform 25 (1-500)] [--idle-minutes 10 (1-60)] [--no-comments | --comments]
+//   search, either way: [--no-comments] skips reading the comments of each post found. At the end it
+//                                   lists the posts and comment leads (ids p1.., c1..), saves them in
+//                                   leadfinder/last-run.json and opens two pages in the search window,
+//                                   "Search results" and "Leads in comments" (search tab closes, form stays).
+//                                   [--review-first]: the pages wait until the AI agent has checked the run.
+//   node collect-browser.js report  [--list [--json]] [--drop p3,c7] [--no-open]   the last run's pages, with
+//                                   the reply desk: tick posts/comments, write the replies or have Llama or
+//                                   the AI agent fill them in (exit 6, DRAFTS NEEDED), post each yourself
+//   node collect-browser.js report --drafts drafts.json   the AI agent's drafts into the reply desk
 //                                   [--no-minimize] [--keep-open] [--restart] [--accept-risk] [--no-prompt]
 //   node collect-browser.js comments [--platform tiktok|instagram] [--top 5] [--urls "u1,u2"] [--skip a] [--logged-in-only]
 //   node collect-browser.js quora-pages --from-raw [--fresh] | --urls "u1,u2"   (no login needed)
@@ -42,9 +56,13 @@ import net from 'node:net';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startForm } from './form.js';
 import { sourcesFor, BROWSER_RISKY, BROWSER_DEFAULT, pickPosts, platformName, PLATFORMS, applyInitOptions } from './setup.js';
+import { onTopic, tidyCounts, topicTerms, scoreItem, parseWhen } from './rank.js';
+import { makeRun, saveRun, loadRun, dropFromRun, runListing, writeReports } from './review.js';
+import { startDesk, deskItems, loadDesk, saveDesk, deskItem, mergeDrafts, findReplyBox, isDeskUrl, deskView, draftsNeededFile, ONE_LINE } from './desk.js';
+import { loadSettings, llamaStatus, pullModel, draftWithLlama, systemPrompt, cleanReply, flagReply, ANGLES, PLATFORM_NOTES } from './draft.js';
 
 const isMain = () => !!process.argv[1] && path.resolve(fileURLToPath(import.meta.url)).toLowerCase() === path.resolve(process.argv[1]).toLowerCase();
 const DIR = path.resolve('leadfinder');
@@ -81,10 +99,18 @@ const rand = ([a, b]) => a + Math.random() * (b - a);
 const wait = (range) => sleep(rand(range) * 1000);
 const avg = ([a, b]) => (a + b) / 2;
 
-/** Rough minutes a run takes, so the user knows what to expect. */
-export function estimateMinutes(searches, platforms, scrolls, pace = PACES.normal) {
-  const perSearch = avg(pace.load) + scrolls * (avg(pace.scroll) + pace.readChance * avg(pace.read)) + avg(pace.between);
-  return Math.max(1, Math.round((searches * perSearch + platforms * (avg(pace.platform) + avg(pace.load))) / 60));
+/**
+ * Rough minutes a run takes, so the user knows what to expect. With `target` (posts wanted per
+ * platform) it assumes about 5 new posts per round of scrolling; sparse results take longer.
+ * With `comments`, each post found is also opened to read its comments.
+ */
+export function estimateMinutes(searches, platforms, scrolls, pace = PACES.normal, target = 0, comments = false) {
+  const batch = scrolls * (avg(pace.scroll) + pace.readChance * avg(pace.read)) + 1;
+  const batches = Math.max(searches, target ? platforms * Math.ceil(target / 5) : searches);
+  const perSearch = avg(pace.load) + avg(pace.between);
+  const perPost = avg(pace.load) + 3 * (avg(pace.scroll) + pace.readChance * avg(pace.read)) + avg(pace.between) / 3 + 1;
+  const posts = comments ? platforms * (target || 10) : 0;
+  return Math.max(1, Math.round((batches * batch + searches * perSearch + posts * perPost + platforms * (avg(pace.platform) + avg(pace.load))) / 60));
 }
 
 /** page.evaluate with a time limit, so one stuck page can't hang the run. */
@@ -492,9 +518,15 @@ const CAPTURE = {
   x: [/\/graphql\/[^/]+\/SearchTimeline/, tweetsFromJson],
   instagram: [/\/api\/v1\/(tags\/|fbsearch\/|feed\/tag)|\/graphql\/query|\/api\/graphql/, instagramFromJson],
 };
+/** Replies under a tweet, from X's own TweetDetail data (the tweet itself is dropped later). */
+export function tweetRepliesFromJson(json) {
+  return tweetsFromJson(json).map((t) => ({ id: t.url.split('/').pop(), url: t.url, text: t.text, author: t.author, postedAt: t.postedAt, comments: t.comments }));
+}
+
 const CAPTURE_COMMENTS = {
   tiktok: [/\/api\/comment\/list\//, tiktokCommentsFromJson],
   instagram: [/\/api\/v1\/media\/\d+\/comments|\/graphql\/query|\/api\/graphql/, instagramCommentsFromJson],
+  x: [/\/graphql\/[^/]+\/TweetDetail/, tweetRepliesFromJson],
 };
 
 /** Collects matching JSON responses while the page loads and scrolls. */
@@ -692,6 +724,83 @@ export function extractTikTokComments() {
 
 const EXTRACT = { quora: extractQuora, facebook: extractFacebook, reddit: extractReddit, x: extractX, linkedin: extractLinkedIn, tiktok: extractTikTok, instagram: extractInstagram };
 
+// ------------------------------------------- comment readers (in page) ----
+// Each reads the comments (Quora: answers) on one post's own page. Same rules: page-only code.
+
+export function extractRedditComments() {
+  const out = [];
+  for (const c of document.querySelectorAll('shreddit-comment')) {
+    const body = c.querySelector(':scope > [slot="comment"]') || c.querySelector('[slot="comment"]');
+    const text = (body?.innerText || '').trim();
+    if (!text) continue;
+    const author = c.getAttribute('author');
+    const t = c.querySelector(':scope faceplate-timeago[ts], :scope time[datetime]');
+    out.push({ id: c.getAttribute('thingid') || `${author}:${text.slice(0, 40)}`, text: text.slice(0, 3000), author: author && author !== '[deleted]' ? author : null,
+      postedAt: t ? t.getAttribute('ts') || t.getAttribute('datetime') : null, depth: Number(c.getAttribute('depth') || 0) });
+  }
+  return out;
+}
+
+export function extractQuoraAnswers() {
+  const out = []; const seen = new Set();
+  let boxes = [...document.querySelectorAll('[class*="dom_annotate_question_answer_item"]')];
+  if (!boxes.length) {
+    // fallback: each answer has a permalink ".../answer/<name>"; its card is the largest box holding only that one
+    const q = decodeURIComponent(location.pathname).replace(/^\/unanswered/, '');
+    for (const a of document.querySelectorAll('a[href*="/answer/"]')) {
+      const h = decodeURIComponent((a.getAttribute('href') || '').replace(/^https:\/\/www\.quora\.com/, '').split('?')[0]);
+      if (!h.startsWith(`${q}/answer/`)) continue;
+      let box = a;
+      while (box.parentElement && box.parentElement.querySelectorAll('a[href*="/answer/"]').length <= 2 && (box.parentElement.innerText || '').length < 8000) box = box.parentElement;
+      boxes.push(box);
+    }
+  }
+  for (const box of boxes) {
+    const body = box.querySelector('[class*="spacing_log_answer_content"]') || box;
+    const text = (body.innerText || '').replace(/\s*\(more\)\s*$/, '').trim();
+    if (text.length < 15 || seen.has(text)) continue;
+    seen.add(text);
+    const prof = box.querySelector('a[href*="/profile/"]');
+    const link = [...box.querySelectorAll('a[href*="/answer/"]')].map((a) => a.href.split('?')[0])[0] || null;
+    const up = (box.innerText || '').match(/(\d[\d,.]*\s*[KkMm]?)\s+comments?\b/i);
+    out.push({ id: link || `${prof?.innerText || 'anon'}:${text.slice(0, 40)}`, url: link, text: text.slice(0, 3000), author: (prof?.innerText || '').trim().split('\n')[0] || null, comments: up ? up[1] : null });
+  }
+  return out;
+}
+
+export function extractFacebookComments() {
+  const out = []; const seen = new Set();
+  for (const n of document.querySelectorAll('[role="article"]')) {
+    const label = n.getAttribute('aria-label') || '';
+    const nested = n.parentElement && n.parentElement.closest('[role="article"]');
+    if (!nested && !/^(comment|reply) by /i.test(label)) continue; // the post itself
+    const parts = [...n.querySelectorAll('div[dir="auto"]')].filter((d) => !d.querySelector('div[dir="auto"]')).map((d) => d.innerText.trim()).filter(Boolean);
+    const text = parts.join('\n').trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    const m = label.match(/^(?:comment|reply) by (.+?)(?:\s+\d+\s*\w+\s+ago|\s+(?:a|an)\s+\w+\s+ago|$)/i);
+    const author = m ? m[1] : (n.querySelector('a[role="link"] span, h3 span, strong span')?.innerText || '').trim() || null;
+    out.push({ id: `${author || 'anon'}:${text.slice(0, 40)}`, text: text.slice(0, 3000), author });
+  }
+  return out;
+}
+
+export function extractLinkedInComments() {
+  const out = []; const seen = new Set();
+  for (const n of document.querySelectorAll('article.comments-comment-entity, article.comments-comment-item, .comments-comment-item')) {
+    const body = n.querySelector('.comments-comment-item__main-content, .comments-comment-entity__content, .update-components-text');
+    const text = (body?.innerText || '').trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    const who = n.querySelector('.comments-comment-meta__description-title, .comments-post-meta__name-text, .comments-comment-meta__actor span[aria-hidden="true"]');
+    out.push({ id: n.getAttribute('data-id') || `${who?.innerText || 'anon'}:${text.slice(0, 40)}`, text: text.slice(0, 3000), author: (who?.innerText || '').trim().split('\n')[0] || null });
+  }
+  return out;
+}
+
+// x: the post page lists the replies as tweets, so extractX reads them (the post itself is dropped)
+const READ_COMMENTS = { reddit: extractRedditComments, quora: extractQuoraAnswers, facebook: extractFacebookComments, linkedin: extractLinkedInComments, tiktok: extractTikTokComments, x: extractX };
+
 // ------------------------------------------------------------ helpers ----
 function stamp() { return new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 13); }
 
@@ -746,12 +855,14 @@ async function windowNote(opts) {
   return chooseBrowser({ wanted: typeof opts.browser === 'string' ? opts.browser : typeof opts.chrome === 'string' ? opts.chrome : undefined }).note;
 }
 
-function notice(platforms, searches, scrolls, pace, note) {
-  const mins = estimateMinutes(searches, platforms.length, scrolls, pace);
+function notice(platforms, searches, scrolls, pace, note, { target = 0, idleMin = IDLE_DEFAULT, comments = false } = {}) {
+  const mins = estimateMinutes(searches, platforms.length, scrolls, pace, target, comments);
   console.log('Before this starts:');
   if (note) console.log(`- ${note} It has its own profile (leadfinder/browser-profile); your everyday browser profile is not used.`);
   console.log(`- Your own login is needed on: ${platforms.map((p) => SITES[p].name).join(', ')}. If one is missing I'll stop, open its login page and ask you to log in yourself (or you can leave that platform out).`);
   console.log(`- It browses slowly, like a person: ${searches} search${searches === 1 ? '' : 'es'}, about ${mins} minute${mins === 1 ? '' : 's'}. After the logins are confirmed the window is minimized; leave it running.`);
+  if (target) console.log(`- It keeps searching each platform until it has ${target} on-topic posts, or until ${idleMin} minute${idleMin === 1 ? '' : 's'} pass without a new one. Off-topic posts are dropped.`);
+  if (comments) console.log('- Then it opens each post found that has replies and reads the comments, where people asking are leads too.');
   console.log('- It only reads and scrolls. It never posts, likes, follows or messages anyone.');
   const risky = platforms.filter((p) => BROWSER_RISKY.includes(p));
   if (risky.length) console.log(`- ${risky.map((p) => SITES[p].name).join(', ')} can restrict accounts that browse automatically. You chose to include them.`);
@@ -777,81 +888,246 @@ const ttyUi = {
   },
 };
 
+const isConnected = (browser) => !!(browser.connected ?? browser.isConnected?.());
+
 /**
- * Runs the searches in `page`, slowly. `ui` (optional) is told the progress and asked what to do
- * when a page wants a login or shows a check: 'retry' (the user sorted it out) or 'skip'.
- * Without a ui it skips that platform (--logged-in-only) or stops with exit 3/4.
+ * page.goto that tries once more when the page swapped itself out mid-load (Chrome reports
+ * "Navigating frame was detached" or "Execution context was destroyed"; the window is fine).
  */
-async function runJobs({ browser, page, jobs, days, scrolls, pace, opts, done, sweepId, skipped, ui = null }) {
-  const skipNow = new Set(skipped);
-  const found = {}; const posts = {};
-  const save = (p) => {
-    if (!found[p]?.length) return null;
-    const file = saveRaw(`${p}-browser`, { source: 'collect-browser', platform: p, collectedAt: new Date().toISOString(), days, items: mergeItems(found[p]) });
-    found[p] = [];
-    return file;
-  };
-  const markDone = (j) => { done.add(`${j.p}|${j.group || ''}|${j.kw}`); writeJson(PROGRESS, { sweep: sweepId, done: [...done] }); };
-  const saved = []; let total = 0; let last = null; let finished = 0;
-  const tell = (current) => ui?.progress?.({ index: finished, total: jobs.length, current, posts: { ...posts } });
-  for (const [i, j] of jobs.entries()) {
-    if (ui?.stopped?.()) break;
-    if (skipNow.has(j.p) || ui?.skipped?.(j.p)) { if (!skipNow.has(j.p)) { skipNow.add(j.p); skipped.push(j.p); } finished++; continue; }
-    tell(`${SITES[j.p].name}: "${j.kw}"`);
-    if (j.p !== last) {
-      if (last) { const f = save(last); if (f) saved.push(f); await wait(pace.platform); }
-      last = j.p;
-      console.log(`${SITES[j.p].name}:`);
-      await page.goto(SITES[j.p].home, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+async function gotoPage(page, url) {
+  try { return await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 }); } catch (e) {
+    if (page.isClosed() || !/detached|context was destroyed|ERR_ABORTED/i.test(e.message)) throw e;
+    await sleep(3000);
+    return page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  }
+}
+
+/** Where the page is: [page height, bottom of what is on screen]. */
+const scrollState = (page) => evalIn(page, () => [document.documentElement.scrollHeight, window.scrollY + window.innerHeight]).catch(() => null);
+
+export const TARGET_DEFAULT = 25;
+export const TARGET_MAX = 500;
+export const IDLE_DEFAULT = 10;
+export const IDLE_MAX = 60;
+const clampInt = (v, lo, hi, fb) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 ? Math.min(hi, Math.max(lo, n)) : fb; };
+/** Results wanted per platform (1-500) and minutes without a new result before a platform stops (1-60). */
+export const targetOf = (v, fb = TARGET_DEFAULT) => clampInt(v, 1, TARGET_MAX, fb);
+export const idleOf = (v, fb = IDLE_DEFAULT) => clampInt(v, 1, IDLE_MAX, fb);
+
+/**
+ * One search: opens it, then keeps scrolling and reading until the platform has `need` posts,
+ * nothing new has turned up for `idleMs`, or the results run out. Returns why it stopped:
+ * 'enough' | 'idle' | 'end' | 'skip' (the page wanted a login or check and the user skipped it).
+ */
+async function searchOne({ browser, page, j, days, scrolls, pace, opts, ui, plat, need, idleMs, terms, saveNow }) {
+  const url = searchUrl(j.p, j.kw, days, { group: j.group });
+  const cap = capture(page, CAPTURE[j.p]);
+  j.result = { fresh: 0, off: 0 };
+  try {
+    await gotoPage(page, url);
+    await wait(pace.load);
+    let wall = await wallOf(page);
+    const hadWall = !!wall;
+    while (wall && !opts['logged-in-only'] && ui?.wall) {
+      if (await ui.wall(j.p, wall, page) !== 'retry') { wall = 'skip'; break; }
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
       await wait(pace.load);
-    } else if (i) await wait(pace.between);
-    const url = searchUrl(j.p, j.kw, days, { group: j.group });
-    const cap = capture(page, CAPTURE[j.p]);
-    try {
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
-      await wait(pace.load);
-      let wall = await wallOf(page);
-      const hadWall = !!wall;
-      while (wall && !opts['logged-in-only'] && ui?.wall) {
-        if (await ui.wall(j.p, wall, page) !== 'retry') { wall = 'skip'; break; }
-        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
-        await wait(pace.load);
-        wall = await wallOf(page);
-      }
-      if (hadWall && !opts['no-minimize']) await setWindow(page, 'minimized');
-      if (wall && (opts['logged-in-only'] || wall === 'skip')) {
-        console.log(`  ${SITES[j.p].name} ${wall === 'login' ? 'asks for a login' : wall === 'check' ? 'shows a security check' : 'skipped'}: leaving it out of this run.`);
-        skipNow.add(j.p); skipped.push(j.p); finished++;
-        continue;
-      }
-      if (wall) {
-        cap.stop();
-        const f = save(j.p); if (f) saved.push(f);
-        await setWindow(page, 'normal');
-        console.log(`\n${wall === 'login' ? 'LOGIN NEEDED' : 'CHECK NEEDED'}: ${SITES[j.p].name} ${wall === 'login' ? 'wants you to log in' : 'is showing a security check (for example a puzzle or "confirm it\'s you")'}.`);
-        console.log(`The Social Lead Finder window shows it. Please ${wall === 'login' ? 'log in' : 'complete it'} yourself, then run the same command again: it continues where it stopped.`);
-        console.log(`To leave ${SITES[j.p].name} out instead, run the same command with --skip ${j.p} (or --logged-in-only).`);
-        if (saved.length) console.log(`Saved so far: ${saved.map((f) => path.basename(f)).join(', ')}`);
-        browser.disconnect();
-        process.exit(wall === 'login' ? EXIT_LOGIN : EXIT_CHECK);
-      }
+      plat.lastNew = Date.now(); // time spent on a login or a check is not "searching without results"
+      wall = await wallOf(page);
+    }
+    if (hadWall && !opts['no-minimize']) await setWindow(page, 'minimized');
+    if (wall && (opts['logged-in-only'] || wall === 'skip')) {
+      console.log(`  ${SITES[j.p].name} ${wall === 'login' ? 'asks for a login' : wall === 'check' ? 'shows a security check' : 'skipped'}: leaving it out of this run.`);
+      return 'skip';
+    }
+    if (wall) {
+      cap.stop();
+      const saved = saveNow();
+      await setWindow(page, 'normal');
+      console.log(`\n${wall === 'login' ? 'LOGIN NEEDED' : 'CHECK NEEDED'}: ${SITES[j.p].name} ${wall === 'login' ? 'wants you to log in' : 'is showing a security check (for example a puzzle or "confirm it\'s you")'}.`);
+      console.log(`The Social Lead Finder window shows it. Please ${wall === 'login' ? 'log in' : 'complete it'} yourself, then run the same command again: it continues where it stopped.`);
+      console.log(`To leave ${SITES[j.p].name} out instead, run the same command with --skip ${j.p} (or --logged-in-only).`);
+      if (saved.length) console.log(`Saved so far: ${saved.map((f) => path.basename(f)).join(', ')}`);
+      browser.disconnect();
+      process.exit(wall === 'login' ? EXIT_LOGIN : EXIT_CHECK);
+    }
+    let lastHeight = 0; let still = 0;
+    for (let batch = 0; batch < 200; batch++) {
+      if (ui?.stopped?.() || ui?.skipped?.(j.p)) return ui?.stopped?.() ? 'stopped' : 'skip';
       await humanScroll(page, scrolls, pace);
       const dom = await evalIn(page, EXTRACT[j.p]).catch(() => []);
-      const items = mergeItems([...cap.items, ...dom]).map((it) => ({ ...it, foundVia: j.kw, ...(j.group ? { groupUrl: j.group } : {}) }));
-      (found[j.p] ||= []).push(...items);
-      total += items.length; posts[j.p] = (posts[j.p] || 0) + items.length;
-      console.log(`  "${j.kw}"${j.group ? ` in ${j.group}` : ''}: ${items.length} posts`);
-      markDone(j);
+      let added = 0;
+      for (const raw of mergeItems([...cap.items, ...dom])) {
+        if (plat.found.size >= plat.target) break; // exactly the number wanted, no more
+        if (plat.found.has(raw.url) || plat.off.has(raw.url)) continue;
+        const it = tidyCounts({ ...raw, foundVia: j.kw, ...(j.group ? { groupUrl: j.group } : {}) });
+        if (!onTopic(it, terms)) { plat.off.add(raw.url); j.result.off++; continue; }
+        plat.found.set(raw.url, it); added++;
+      }
+      if (added) { j.result.fresh += added; plat.lastNew = Date.now(); plat.onNew(); }
+      if (plat.found.size >= need) return 'enough';
+      if (Date.now() - plat.lastNew >= idleMs) return 'idle';
+      // the bottom of the results: the page stopped growing and nothing new came in, twice
+      const s = await scrollState(page);
+      if (s && s[1] >= s[0] - 300 && s[0] === lastHeight && !added) { if (++still >= 2) return 'end'; } else still = 0;
+      lastHeight = s ? s[0] : lastHeight;
+    }
+    return 'end';
+  } catch (e) {
+    // only a really closed window ends the run; a closed tab gets a new one (runJobs)
+    if (!isConnected(browser)) throw new Error('The Social Lead Finder window was closed. Run the command again to reopen it and continue.');
+    if (page.isClosed()) return 'tab-closed';
+    console.warn(`  "${j.kw}": failed (${e.message.split('\n')[0]}); moving on`);
+    return 'end';
+  } finally { cap.stop(); }
+}
+
+/**
+ * The comments of one post that could be leads: scored like ranking does (rank.js scoreItem, the
+ * post as context), so the post author's own replies, businesses and plain chatter drop out.
+ */
+export function commentLeads(platform, post, comments, cfg, now = Date.now()) {
+  const minScore = Number(cfg.minScore ?? 4);
+  return comments.map((c) => {
+    const item = { platform, kind: 'comment', text: String(c.text || ''), author: c.author || null, parentText: String(post.text || ''), parentAuthor: post.author || null,
+      comments: typeof c.comments === 'number' ? c.comments : null, postedAt: parseWhen(c.postedAt, now) };
+    const s = scoreItem(item, { ...cfg, keywords: cfg.keywords || [], offerings: cfg.offerings || [] }, now);
+    return s.excluded || s.score < minScore ? null : { ...c, score: s.score, reasons: s.reasons };
+  }).filter(Boolean).sort((a, b) => b.score - a.score);
+}
+
+/**
+ * Reads the comments (Quora: the answers) of each found post on its own page, slowly. Posts known to
+ * have no replies are skipped. Stops for this platform if a page asks for a login or a check.
+ * Returns {page, read: [{post, comments}]} (page: a new tab if the old one was closed).
+ */
+async function readComments({ browser, page, p, posts, pace, opts, ui, onEach }) {
+  const read = [];
+  const todo = posts.filter((x) => x.comments !== 0);
+  const gap = [pace.between[0] / 3, pace.between[1] / 3];
+  for (const [i, post] of todo.entries()) {
+    if (ui?.stopped?.() || ui?.skipped?.(p)) break;
+    if (i) await wait(gap);
+    const cap = capture(page, CAPTURE_COMMENTS[p]);
+    try {
+      await gotoPage(page, post.url);
+      await wait(pace.load);
+      const wall = await wallOf(page);
+      if (wall) { console.log(`  ${SITES[p].name} ${wall === 'login' ? 'asks for a login' : 'shows a security check'} on a post page; its comments are skipped this time.`); break; }
+      await humanScroll(page, 3, pace);
+      const dom = READ_COMMENTS[p] ? await evalIn(page, READ_COMMENTS[p]).catch(() => []) : [];
+      const fromDom = p === 'x' ? dom.map((t) => ({ id: t.url.split('/').pop(), url: t.url, text: t.text, author: t.author, postedAt: t.postedAt, comments: t.comments })) : dom;
+      const seen = new Set();
+      const own = String(post.text || '').trim();
+      const comments = [...cap.items, ...fromDom]
+        .filter((c) => c?.text && c.text.trim() !== own && c.url !== post.url && !seen.has(c.text) && seen.add(c.text))
+        .map((c) => ({ ...c, comments: tidyCounts(c).comments }));
+      read.push({ post, comments });
     } catch (e) {
-      if (/Target closed|Session closed|detached|disconnected/i.test(e.message)) throw new Error('The Social Lead Finder window was closed. Run the command again to reopen it and continue.');
-      console.warn(`  "${j.kw}": failed (${e.message.split('\n')[0]}); moving on`);
+      if (!isConnected(browser)) throw new Error('The Social Lead Finder window was closed. Run the command again to reopen it and continue.');
+      if (page.isClosed()) { page = await browser.newPage(); if (!opts['no-minimize']) await setWindow(page, 'minimized'); }
+      console.warn(`  comments of ${post.url}: failed (${e.message.split('\n')[0]}); moving on`);
     } finally { cap.stop(); }
-    finished++;
-    tell(null);
+    onEach?.(read.length, todo.length);
   }
-  if (last) { const f = save(last); if (f) saved.push(f); }
-  const searched = [...new Set(jobs.map((j) => j.p))].filter((p) => !skipNow.has(p));
-  return { total, saved, searched };
+  return { page, read, todo: todo.length };
+}
+
+/**
+ * Runs the searches in `page`, slowly, one platform at a time. Each platform keeps searching until
+ * it has `target` new on-topic posts (off-topic ones are dropped), or `idleMin` minutes pass without
+ * a new one (then that platform stops), or its searches run out of results. The keywords share the
+ * target: each gets an equal part of what is still missing, and what one can't find passes to the next.
+ * `ui` (optional) is told the progress and asked what to do when a page wants a login or shows a
+ * check: 'retry' (the user sorted it out) or 'skip'. Without a ui it skips that platform
+ * (--logged-in-only) or stops with exit 3/4.
+ */
+export async function runJobs({ browser, page, jobs, days, scrolls, pace, opts, done, sweepId, skipped, ui = null, target = TARGET_DEFAULT, idleMin = IDLE_DEFAULT, terms = [], withComments = false, cfg = {} }) {
+  const skipNow = new Set(skipped);
+  const order = [...new Set(jobs.map((j) => j.p))];
+  const plats = Object.fromEntries(order.map((p) => [p, { found: new Map(), off: new Set(), lastNew: 0, onNew: () => {}, status: 'waiting', target }]));
+  const saved = []; let current = null;
+  const progress = () => Object.fromEntries(order.map((p) => [p, { found: plats[p].found.size, offTopic: plats[p].off.size, status: plats[p].status,
+    commentsRead: plats[p].commentsRead || 0, commentsTodo: plats[p].commentsTodo || 0, leads: plats[p].leads?.length || 0 }]));
+  const tell = () => ui?.progress?.({ target, idleMinutes: idleMin, current, platforms: progress() });
+  const saveP = (p) => {
+    const items = [...plats[p].found.values()];
+    if (!items.length || plats[p].savedFile) return;
+    plats[p].savedFile = saveRaw(`${p}-browser`, { source: 'collect-browser', platform: p, collectedAt: new Date().toISOString(), days, target, items });
+    saved.push(plats[p].savedFile);
+  };
+  const markDone = (j) => { done.add(jobKey(j)); writeJson(PROGRESS, { sweep: sweepId, done: [...done] }); };
+  const idleMs = idleMin * 60000;
+  const lines = [];
+  for (const [n, p] of order.entries()) {
+    const plat = plats[p];
+    const pj = jobs.filter((j) => j.p === p);
+    if (ui?.stopped?.()) break;
+    if (skipNow.has(p) || ui?.skipped?.(p)) { if (!skipNow.has(p)) { skipNow.add(p); skipped.push(p); } plat.status = 'skipped'; tell(); continue; }
+    if (n) await wait(pace.platform);
+    plat.status = 'searching'; plat.lastNew = Date.now(); plat.onNew = tell;
+    console.log(`${SITES[p].name}: looking for ${target} posts (stops after ${idleMin} minute${idleMin === 1 ? '' : 's'} without a new one):`);
+    await page.goto(SITES[p].home, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+    await wait(pace.load);
+    let why = 'end';
+    for (const [k, j] of pj.entries()) {
+      if (ui?.stopped?.()) { why = 'stopped'; break; }
+      if (k) await wait(pace.between);
+      const need = plat.found.size + Math.ceil((target - plat.found.size) / (pj.length - k));
+      current = `${SITES[p].name}: "${j.kw}"${j.group ? ' (group)' : ''}`; tell();
+      const one = () => searchOne({ browser, page, j, days, scrolls, pace, opts, ui, plat, need, idleMs, terms, saveNow: () => { saveP(p); return saved; } });
+      why = await one();
+      if (why === 'tab-closed') {
+        console.log('  the search tab was closed; opening a new one and trying again');
+        page = await browser.newPage();
+        if (!opts['no-minimize']) await setWindow(page, 'minimized');
+        why = await one();
+        if (why === 'tab-closed') why = 'end';
+      }
+      console.log(`  "${j.kw}"${j.group ? ` in ${j.group}` : ''}: ${j.result.fresh} posts${j.result.off ? ` (${j.result.off} off-topic dropped)` : ''}`);
+      if (why === 'skip' || why === 'stopped') break;
+      markDone(j);
+      if (plat.found.size >= target) { why = 'enough'; break; }
+      if (why === 'idle') break;
+      why = 'end';
+    }
+    if (why === 'skip') {
+      if (!skipNow.has(p)) { skipNow.add(p); skipped.push(p); }
+      plat.status = 'skipped';
+    } else {
+      plat.status = { enough: 'target', idle: 'idle', stopped: 'stopped' }[why] || 'end';
+      const said = { target: `reached ${target}`, idle: `stopped: no new post for ${idleMin} minute${idleMin === 1 ? '' : 's'}`, end: 'no more results for these keywords', stopped: 'stopped by you' }[plat.status];
+      lines.push(`${SITES[p].name}: ${plat.found.size} of ${target} posts (${said})${plat.off.size ? `; ${plat.off.size} off-topic dropped` : ''}`);
+      console.log(`  ${lines.at(-1)}`);
+    }
+    saveP(p);
+    tell();
+    // then the comments of each post found: people asking there are leads too
+    if (withComments && plat.status !== 'skipped' && plat.status !== 'stopped' && plat.found.size && !ui?.stopped?.()) {
+      const after = plat.status;
+      plat.status = 'comments'; current = `${SITES[p].name}: reading comments`; tell();
+      await wait(pace.between);
+      const r = await readComments({ browser, page, p, posts: [...plat.found.values()], pace, opts, ui,
+        onEach: (n, of) => { plat.commentsRead = n; plat.commentsTodo = of; tell(); } });
+      page = r.page;
+      plat.comments = r.read;
+      plat.leads = r.read.flatMap(({ post, comments }) => commentLeads(p, post, comments, cfg).map((c) => ({ platform: p, post, comment: c })));
+      if (r.read.length) {
+        saved.push(saveRaw(`${p}-comments-browser`, { source: 'collect-browser', platform: p, collectedAt: new Date().toISOString(),
+          posts: r.read.map(({ post, comments }) => ({ commentsOf: { url: post.url, text: String(post.text || '').slice(0, 600), author: post.author || null }, response: { comments } })) }));
+      }
+      const n = r.read.reduce((t, x) => t + x.comments.length, 0);
+      const said = `${SITES[p].name}: comments read on ${r.read.length} of ${r.todo} posts with replies: ${n} comments, ${plat.leads.length} potential lead${plat.leads.length === 1 ? '' : 's'}`;
+      lines.push(said); console.log(`  ${said}`);
+      plat.status = ui?.stopped?.() ? 'stopped' : after;
+      tell();
+    }
+  }
+  current = null; tell();
+  const searched = order.filter((p) => !skipNow.has(p) && plats[p].status !== 'waiting');
+  const total = searched.reduce((t, p) => t + plats[p].found.size, 0);
+  return { total, saved, searched, lines, page, found: Object.fromEntries(searched.map((p) => [p, [...plats[p].found.values()]])),
+    leads: searched.flatMap((p) => plats[p].leads || []), commentsRead: searched.reduce((t, p) => t + (plats[p].comments?.length || 0), 0) };
 }
 
 function doneSet(opts) {
@@ -861,10 +1137,259 @@ function doneSet(opts) {
 }
 const jobKey = (j) => `${j.p}|${j.group || ''}|${j.kw}`;
 
-function finishNote({ total, saved, searched }, skipped) {
-  console.log(`Done: ${total} posts from ${names(searched) || 'no platform'}.${saved.length ? ` Saved ${saved.map((f) => path.basename(f)).join(', ')}.` : ''}`);
+/**
+ * The reply desk (desk.js) in the Social Lead Finder window, after a search: the "Search results"
+ * and "Leads in comments" pages with checkboxes, then the "Reply desk" where the user writes,
+ * or has Llama / their own AI agent fill in, a reply to each selected post or comment. Its button
+ * puts the reply into the platform's own reply box in a tab of this window; the user posts it there
+ * with the platform's own button. The search tab closes; the form tab stays.
+ * Ends when the user closes the desk or the window: 'finished' | 'closed' | 'idle', or 'agent'
+ * when the user picked their own AI agent (DRAFTS NEEDED, exit 6; `report --drafts <file>` goes on).
+ */
+export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
+  const s = loadSettings();
+  const cfg = readConfig();
+  const items = deskItems(run);
+  const desk = loadDesk(run, { ai: cfg.replyAi === 'agent' ? 'agent' : 'llama' });
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const promptItem = (it) => ({ platform: it.platform, kind: it.kind, text: it.text, author: it.author, group: it.group, parentText: it.parentText, parentAuthor: it.parentAuthor });
+  let views = ['results', 'leads'];
+  if (draftsFile) {
+    const rows = readJson(path.resolve(draftsFile), null);
+    const n = mergeDrafts(desk, rows, { clean: cleanReply, flags: (t, id) => flagReply(t, s, promptItem(items.get(id))) });
+    desk.mode = 'agent';
+    console.log(`Drafts from your AI agent: ${n} of ${desk.selected.length} replies filled in.`);
+    views = ['reply'];
+  }
+  const save = () => saveDesk(desk);
+  save();
+
+  let finish; const ended = new Promise((r) => { finish = r; });
+  let replyTab = null; let looping = false; let lastSeen = Date.now();
+  const llamaLoop = async () => {
+    if (looping) return;
+    looping = true;
+    try {
+      for (;;) {
+        if (desk.mode !== 'llama' || desk.llama?.status !== 'ready') break;
+        const todo = desk.selected.filter((i) => { const q = deskItem(desk, i); return q.status === 'todo' && !q.drafts.length && !q.failed; });
+        if (!todo.length) break;
+        const id = todo[0]; const q = deskItem(desk, id);
+        q.drafting = true;
+        desk.drafting = `Llama is filling in the replies on this computer: ${todo.length} to go. You can start on the ready ones.`;
+        try {
+          q.drafts = await draftWithLlama(s, promptItem(items.get(id)));
+          if (!q.text && q.drafts[0]) q.text = q.drafts[0].text;
+          if (!q.drafts.length) q.failed = 'no text came back';
+        } catch (e) {
+          q.failed = e.message.split('\n')[0];
+          if (/cannot reach|ECONNREFUSED|fetch failed|ECONNRESET/i.test(e.message)) desk.llama = await llamaStatus(s);
+        } finally { q.drafting = false; save(); }
+      }
+    } finally { looping = false; desk.drafting = null; }
+  };
+  const agentBrief = (ids) => ({
+    instructions: `Write ${s.reply.candidates} candidate replies for each item, following "guidelines" and the item's "platformNote", one per angle. A comment's reply goes under that comment; "onPost" is the post it was left on. Save them as a JSON file [{"id": "p1", "drafts": ["...", "..."]}] and run, in the background: node scripts/collect-browser.js report --drafts <that file>. The drafts then appear in the reply desk, where the user checks and posts each one.`,
+    guidelines: systemPrompt(s),
+    angles: ANGLES.slice(0, s.reply.candidates),
+    items: ids.map((i) => { const it = items.get(i); return { id: i, platform: it.platform, kind: it.kind, platformNote: PLATFORM_NOTES[it.platform] || null, group: it.group, author: it.author, text: it.text,
+      ...(it.kind === 'comment' ? { onPost: it.parentText, postAuthor: it.parentAuthor } : {}) }; }),
+  });
+
+  const sendReply = async (id, text) => {
+    const it = items.get(id);
+    if (!it || !text.trim()) return { error: 'Write the reply first.' };
+    const q = deskItem(desk, id); q.text = text; save();
+    const name = SITES[it.platform]?.name || it.platform;
+    if (!/^https?:\/\//.test(it.replyUrl || '')) return { html: `There is no link for this one. Your reply is copied: open it on ${esc(name)} and paste it (Ctrl+V).` };
+    try {
+      if (!replyTab || replyTab.isClosed()) replyTab = await browser.newPage();
+      await replyTab.bringToFront().catch(() => {});
+      await gotoPage(replyTab, it.replyUrl);
+      await wait([2, 4]);
+      const wall = await wallOf(replyTab);
+      if (wall) {
+        await setWindow(replyTab, 'normal');
+        return { html: `${esc(name)} ${wall === 'login' ? 'wants you to log in' : 'is showing a security check'} in the tab that just opened. Sort it out there, then press the button again. Your reply is copied too.` };
+      }
+      const r = await replyTab.evaluate(findReplyBox, { kind: it.kind, platform: it.platform, snippet: it.kind === 'comment' ? it.text : '', replyStart: text }).catch(() => ({ ok: false }));
+      if (r?.ok) {
+        const lines = ONE_LINE.has(it.platform) ? [text.replace(/\s*\n+\s*/g, ' ').trim()] : text.split(/\r?\n/);
+        for (const [k, line] of lines.entries()) {
+          // Shift+Enter: a new line; plain Enter could send the reply on some platforms
+          if (k) { await replyTab.keyboard.down('Shift'); await replyTab.keyboard.press('Enter'); await replyTab.keyboard.up('Shift'); }
+          if (line) await replyTab.keyboard.sendCharacter(line);
+        }
+      }
+      await setWindow(replyTab, 'normal');
+      await replyTab.bringToFront().catch(() => {});
+      q.status = 'sent'; q.sentAt = new Date().toISOString(); save();
+      if (!r?.ok) return { html: `The ${esc(name)} page is open in the next tab, but its reply box wasn't found. Your reply is copied: click ${esc(name)}'s reply box there, press Ctrl+V, and post it with ${esc(name)}'s own button.` };
+      const under = it.kind === 'comment' && r.how === 'post'
+        ? ` ${esc(it.author || 'Their')}'s comment had no Reply button that could be found, so it is in the post's main box; you may prefer to paste it under their comment instead (it is copied).` : '';
+      return { html: `Your reply is in ${esc(name)}'s reply box in the next tab (and copied).${under} Check it there and press ${esc(name)}'s own button to post it, then come back to this tab and press <b>Mark as posted</b>.` };
+    } catch (e) {
+      if (!isConnected(browser)) { finish('closed'); return { error: 'The window was closed.' }; }
+      return { error: `Could not open ${name}: ${e.message.split('\n')[0]}. Your reply is copied.` };
+    }
+  };
+
+  const onAction = async (a) => {
+    lastSeen = Date.now();
+    switch (a.type) {
+      case 'select': {
+        const set = new Set(desk.selected);
+        for (const i of (Array.isArray(a.ids) ? a.ids : []).filter((x) => items.has(x))) { if (a.on) set.add(i); else set.delete(i); }
+        desk.selected = [...items.keys()].filter((i) => set.has(i));
+        save();
+        if (desk.mode === 'llama') llamaLoop(); // newly ticked ones get drafted too
+        return { ok: true };
+      }
+      case 'ai': {
+        desk.ai = a.ai === 'agent' ? 'agent' : 'llama';
+        const c = readConfig(); c.replyAi = desk.ai; writeJson(path.join(DIR, 'config.json'), c);
+        save(); return { ok: true };
+      }
+      case 'llama-check': desk.llama = await llamaStatus(s); if (desk.llama.status === 'ready') llamaLoop(); return { ok: true };
+      case 'llama-pull': {
+        if (desk.pull && !desk.pull.done && !desk.pull.error) return { ok: true };
+        desk.pull = { pct: 0, status: 'starting' };
+        console.log(`Downloading ${s.llm.model} through Ollama (the user pressed Download)...`);
+        pullModel(s, (p) => { desk.pull = p; })
+          .then(async () => { desk.pull = { done: true }; desk.llama = await llamaStatus(s); console.log(`${s.llm.model} is ready.`); llamaLoop(); })
+          .catch((e) => { desk.pull = { error: e.message.split('\n')[0] }; });
+        return { ok: true };
+      }
+      case 'start': {
+        if (!desk.selected.length) return { error: 'Tick at least one post or comment first.' };
+        const mode = ['manual', 'llama', 'agent'].includes(a.mode) ? a.mode : 'manual';
+        if (mode === 'llama') {
+          desk.llama = await llamaStatus(s);
+          if (desk.llama.status !== 'ready') return { error: 'Llama is not ready yet: see the line next to it.' };
+        }
+        desk.mode = mode;
+        for (const i of desk.selected) deskItem(desk, i);
+        desk.current = desk.selected.find((i) => !['posted', 'skipped'].includes(desk.items[i].status)) || desk.selected[0];
+        save();
+        console.log(`Reply desk: ${desk.selected.length} selected; replies ${mode === 'manual' ? 'written by the user' : mode === 'llama' ? `filled in by ${s.llm.model}` : 'filled in by the AI agent'}.`);
+        if (mode === 'llama') llamaLoop();
+        if (mode === 'agent') {
+          const todo = desk.selected.filter((i) => desk.items[i].status === 'todo' && !desk.items[i].drafts.length);
+          if (todo.length) {
+            fs.writeFileSync(draftsNeededFile(), JSON.stringify(agentBrief(todo), null, 2) + '\n');
+            desk.agentWaiting = true;
+            setTimeout(() => finish('agent'), 2500);
+          }
+        }
+        return { ok: true };
+      }
+      case 'open': if (items.has(a.id)) { desk.current = a.id; save(); } return { ok: true };
+      case 'edit': if (desk.selected.includes(a.id)) { deskItem(desk, a.id).text = String(a.text ?? '').slice(0, 20000); save(); } return { ok: true };
+      case 'redraft': {
+        const q = deskItem(desk, a.id);
+        Object.assign(q, { drafts: [], failed: null, text: '', status: 'todo' });
+        save(); llamaLoop(); return { ok: true };
+      }
+      case 'mark': {
+        const q = deskItem(desk, a.id);
+        if (['posted', 'skipped', 'todo'].includes(a.status)) q.status = a.status;
+        if (a.status === 'posted') q.postedAt = new Date().toISOString();
+        save(); return { ok: true };
+      }
+      case 'send': return sendReply(a.id, String(a.text ?? ''));
+      case 'finish': desk.closed = true; setTimeout(() => finish('finished'), 1800); return { ok: true };
+      default: return { error: 'unknown action' };
+    }
+  };
+
+  const pub = { at: run.at, lines: run.lines, commentsRead: run.commentsRead, posts: run.posts, leads: run.leads };
+  const itemsObj = Object.fromEntries(items);
+  const server = await startDesk(() => { lastSeen = Date.now(); return { run: pub, items: itemsObj, desk, closed: !!desk.closed }; }, onAction);
+
+  // the tabs: desk pages from an earlier desk are reused, the search tab and empty tabs close
+  const tabs = await browser.pages();
+  const old = tabs.filter((t) => isDeskUrl(t.url()));
+  const onPlatform = (u) => Object.values(SITES).some((x) => { try { return new URL(u).hostname.endsWith(x.domain); } catch { return false; } });
+  for (const t of tabs) {
+    if (old.includes(t)) continue;
+    if (old.length && !replyTab && onPlatform(t.url())) { replyTab = t; continue; }
+    if (t.url() === 'about:blank' || onPlatform(t.url())) await t.close().catch(() => {});
+  }
+  let front = null;
+  for (const t of old) { await t.goto(server.url(deskView(t.url()))).catch(() => {}); if (views.includes(deskView(t.url())) && !front) front = t; }
+  for (const v of views) {
+    if (old.some((t) => deskView(t.url()) === v)) continue;
+    const t = await browser.newPage();
+    await t.goto(server.url(v)).catch(() => {});
+    front ||= t;
+  }
+  front ||= old[0];
+  if (front) { await setWindow(front, 'normal'); await front.bringToFront().catch(() => {}); }
+  console.log(`Reply desk open in the Social Lead Finder window (${views.includes('reply') ? 'Reply desk' : 'Search results and Leads in comments'}). It stays open until the user closes it there or closes the window.`);
+
+  const onGone = () => finish('closed');
+  browser.once('disconnected', onGone);
+  const idle = setInterval(() => { if (Date.now() - lastSeen > 8 * 3600e3) finish('idle'); }, 60000);
+  const why = await ended;
+  clearInterval(idle);
+  browser.off?.('disconnected', onGone);
+  if (why !== 'agent') desk.closed = true;
+  save();
+  await server.close();
+  const st = (k) => desk.selected.filter((i) => desk.items[i]?.status === k).length;
+  console.log(`Reply desk closed: ${st('posted')} marked as posted, ${st('sent')} put in a reply box but not marked, ${st('skipped')} skipped, of ${desk.selected.length} selected. Record: leadfinder/reply-desk.json`);
+  if (why === 'agent') {
+    console.log('\nDRAFTS NEEDED: the user wants you, their AI agent, to fill in the replies. The brief is in leadfinder/drafts-needed.json:');
+    console.log(fs.readFileSync(draftsNeededFile(), 'utf8'));
+    console.log('Write the drafts as that file says, then run in the background: node scripts/collect-browser.js report --drafts <your file>');
+    process.exitCode = 6;
+  }
+  if (isConnected(browser)) browser.disconnect();
+  return why;
+}
+
+/**
+ * The end of a search: saves the run (leadfinder/last-run.json), lists it for the AI agent, and
+ * shows the two pages in the search window. With --review-first the pages wait for the agent: it
+ * checks every post and lead, drops the off-topic ones and opens the pages (`report --drop ...`).
+ */
+async function finishRun(result, skipped, opts, browser) {
+  const review = opts['review-first'] ? 'agent' : 'none';
+  const run = saveRun(makeRun(result, { review }));
+  console.log(`Done: ${result.total} on-topic posts from ${names(result.searched) || 'no platform'}, ${run.leads.length} potential lead${run.leads.length === 1 ? '' : 's'} in their comments.${result.saved.length ? ` Saved ${result.saved.map((f) => path.basename(f)).join(', ')}.` : ''}`);
   skippedNote(skipped);
-  console.log('Next: node scripts/rank.js ingest' + (searched.some((p) => p === 'tiktok' || p === 'instagram') ? ', then setup.js posts and collect-browser.js comments for TikTok/Instagram comments' : ''));
+  console.log('');
+  runListing(run);
+  if (review === 'agent') {
+    browser?.disconnect(); // the window stays open for the pages
+    console.log('\nREVIEW NEEDED: check every post (p..) and lead (c..) above against the business. Drop the ones that are not really about it'
+      + ' and open the pages: node scripts/collect-browser.js report --drop p3,c7 (or just `report` when all are fine).');
+  } else {
+    const files = writeReports(run);
+    if (opts['no-open'] || !browser) console.log(`Pages: ${files.results} and ${files.leads}`);
+    else await runDesk({ browser, run, opts });
+  }
+  console.log('Next: node scripts/rank.js ingest');
+}
+
+/**
+ * `report`: the last search run. --list [--json] shows it; --drop p3,c7 drops off-topic items
+ * (remembered in off-topic.json); then the two pages open in the Social Lead Finder window.
+ */
+async function report(opts) {
+  let run = loadRun();
+  if (!run) throw new Error('No search run yet. Run collect-browser.js search first.');
+  if (opts.list) return opts.json ? console.log(JSON.stringify(run, null, 2)) : runListing(run);
+  const drop = opts.drafts ? [] : list(typeof opts.drop === 'string' ? opts.drop : '');
+  if (drop.length) {
+    run = dropFromRun(run, drop);
+    console.log(`Dropped as off-topic: ${drop.join(', ')}. Now ${run.posts.length} posts and ${run.leads.length} leads.`);
+  }
+  run = saveRun({ ...run, reviewed: true });
+  writeReports(run);
+  if (opts['no-open']) return console.log('Pages written: leadfinder/results.html and leadfinder/leads.html');
+  const { browser } = await openWindow(opts, { quiet: true });
+  await runDesk({ browser, run, opts, draftsFile: typeof opts.drafts === 'string' ? opts.drafts : null });
 }
 
 async function closeWindow(browser, opts) {
@@ -872,24 +1397,44 @@ async function closeWindow(browser, opts) {
   else { await browser.close().catch(() => {}); fs.rmSync(STATE, { force: true }); }
 }
 
+/**
+ * The settings of the last search (the form's or --no-form's), kept in config.json so the next run
+ * starts from them: lastSearch {platforms, keywords, days, pace, perPlatform, idleMinutes}. The
+ * keywords also join the saved keywords (ranking uses those) and the days become maxAgeDays.
+ */
+function saveLastSearch(last, { groups = null } = {}) {
+  const file = path.join(DIR, 'config.json'); const cur = readJson(file, {});
+  cur.keywords = [...new Set([...last.keywords, ...(cur.keywords || [])])];
+  cur.maxAgeDays = last.days;
+  if (groups) cur.facebookGroups = groups;
+  cur.lastSearch = { ...last, at: new Date().toISOString() };
+  writeJson(file, cur);
+}
+
 /** `search`: the form in the window by default; `--no-form` runs straight from the options. */
 async function search(opts) {
   if (!opts['no-form']) return searchWithForm(opts);
   const cfg = readConfig();
+  const last = cfg.lastSearch || {};
   const { platforms, refused, skipped: left } = planPlatforms(cfg, opts);
   if (refused.length) console.log(`Skipping ${refused.join(', ')}: browsing them needs the user's OK (setup.js init --browser-ok ${refused.join(',')}). Use web search for them instead.`);
   if (!platforms.length && left.length) return console.log(`Nothing to search: every platform was left out (--skip ${left.join(',')}).`);
   if (!platforms.length) throw new Error('No platforms to search in the browser. Pass --platforms, or set them with setup.js init.');
-  const keywords = (list(opts.keywords).length ? list(opts.keywords) : cfg.keywords || []).slice(0, Number(opts['max-keywords'] || 5));
+  const keywords = (list(opts.keywords).length ? list(opts.keywords) : Array.isArray(last.keywords) && last.keywords.length ? last.keywords : cfg.keywords || []).slice(0, Number(opts['max-keywords'] || 5));
   if (!keywords.length) throw new Error('No keywords: pass --keywords "a,b" or set keywords with setup.js init');
-  const days = Number(opts.days || cfg.maxAgeDays || 30);
+  const days = Number(opts.days || last.days || cfg.maxAgeDays || 30);
   const scrolls = Number(opts.scrolls || 4);
-  const pace = PACES[opts.pace] || PACES.normal;
+  const paceName = PACES[opts.pace] ? opts.pace : PACES[last.pace] ? last.pace : 'normal';
+  const pace = PACES[paceName];
+  const target = targetOf(opts['per-platform'], targetOf(last.perPlatform));
+  const idleMin = idleOf(opts['idle-minutes'], idleOf(last.idleMinutes));
+  const withComments = opts['no-comments'] ? false : opts.comments ? true : last.comments !== false;
   const { sweepId, done } = doneSet(opts);
   const jobs = jobsFor(platforms, keywords, cfg, opts).filter((j) => !done.has(jobKey(j)));
   if (!jobs.length) return console.log('Every search for this sweep is already done. Next: rank.js ingest (or --restart to search again).');
 
-  notice([...new Set(jobs.map((j) => j.p))], jobs.length, scrolls, pace, await windowNote(opts));
+  notice([...new Set(jobs.map((j) => j.p))], jobs.length, scrolls, pace, await windowNote(opts), { target, idleMin, comments: withComments });
+  saveLastSearch({ platforms, keywords, days, pace: paceName, perPlatform: target, idleMinutes: idleMin, comments: withComments });
   const { browser, page } = await openWindow(opts, { quiet: true });
   const logins = await ensureLogins(browser, page, [...new Set(jobs.map((j) => j.p))], opts, pace);
   const skipped = [...logins.skipped];
@@ -901,9 +1446,10 @@ async function search(opts) {
   if (!opts['no-minimize']) await setWindow(page, 'minimized');
   let result;
   try {
-    result = await runJobs({ browser, page, jobs: jobs.filter((j) => logins.platforms.includes(j.p)), days, scrolls, pace, opts, done, sweepId, skipped, ui: interactive(opts) ? ttyUi : null });
-  } finally { await closeWindow(browser, opts); }
-  finishNote(result, skipped);
+    result = await runJobs({ browser, page, jobs: jobs.filter((j) => logins.platforms.includes(j.p)), days, scrolls, pace, opts, done, sweepId, skipped,
+      ui: interactive(opts) ? ttyUi : null, target, idleMin, terms: topicTerms(readConfig(), keywords), withComments, cfg: readConfig() });
+  } finally { if (!result) await closeWindow(browser, opts); }
+  await finishRun(result, skipped, opts, browser);
 }
 
 /**
@@ -919,8 +1465,12 @@ async function searchWithForm(opts) {
   const chosenCfg = cfg.platforms || PLATFORMS;
   const allowed = cfg.sources?.browser ?? BROWSER_DEFAULT;
   const skip = list(opts.skip).map((p) => platformName(p) || p);
-  const pre = list(opts.platforms).length ? list(opts.platforms).map((p) => platformName(p) || p) : chosenCfg.filter((p) => by[p] === 'browser');
-  const pace0 = PACES[opts.pace] ? opts.pace : 'normal';
+  // the form starts from the settings of the last search (options passed now win)
+  const last = cfg.lastSearch || {};
+  const pre = list(opts.platforms).length ? list(opts.platforms).map((p) => platformName(p) || p)
+    : Array.isArray(last.platforms) ? last.platforms.filter((p) => SITES[p]) : chosenCfg.filter((p) => by[p] === 'browser');
+  const lastKw = Array.isArray(last.keywords) ? last.keywords.filter((k) => allKw.includes(k)) : [];
+  const pace0 = PACES[opts.pace] ? opts.pace : PACES[last.pace] ? last.pace : 'normal';
   const formMinutes = Number(opts['form-timeout'] || 30);
   const loginMinutes = Number(opts['login-timeout'] || 30);
   const state = {
@@ -930,8 +1480,11 @@ async function searchWithForm(opts) {
       choice: pre.includes(p) && !skip.includes(p) && (!BROWSER_RISKY.includes(p) || allowed.includes(p) || opts['accept-risk']) ? 'search' : by[p] === 'web' && chosenCfg.includes(p) ? 'web' : 'skip',
       note: by[p] === 'web' && chosenCfg.includes(p) ? 'Set to free web search (your AI agent runs it). Choose Search to use this window this time.' : !chosenCfg.includes(p) ? 'Not in your saved platforms.' : '',
     })),
-    keywords: allKw, selectedKeywords: allKw.slice(0, Number(opts['max-keywords'] || 5)),
-    days: Number(opts.days || cfg.maxAgeDays || 30), pace: pace0, paces: PACES, scrolls: Number(opts.scrolls || 4),
+    keywords: allKw, selectedKeywords: list(opts.keywords).length || !lastKw.length ? allKw.slice(0, Number(opts['max-keywords'] || 5)) : lastKw,
+    days: Number(opts.days || last.days || cfg.maxAgeDays || 30), pace: pace0, paces: PACES, scrolls: Number(opts.scrolls || 4),
+    perPlatform: targetOf(opts['per-platform'], targetOf(last.perPlatform)), idleMinutes: idleOf(opts['idle-minutes'], idleOf(last.idleMinutes)),
+    comments: opts['no-comments'] ? false : last.comments !== false,
+    limits: { perPlatformMax: TARGET_MAX, idleMax: IDLE_MAX },
     groups: list(opts.groups).length ? list(opts.groups) : Array.isArray(cfg.facebookGroups) ? cfg.facebookGroups : [],
     login: {}, progress: {}, wall: null, skipped: [], message: '',
   };
@@ -953,8 +1506,11 @@ async function searchWithForm(opts) {
       if (risky.length && !c.acceptRisk) return { error: `Tick the account-risk box to search ${names(risky)}.` };
       const days = Math.min(365, Math.max(1, Math.round(Number(c.days) || state.days)));
       const groups = (Array.isArray(c.groups) ? c.groups : []).map((g) => String(g).trim()).filter((g) => /^https:\/\/(www\.|m\.)?facebook\.com\/groups\//i.test(g)).slice(0, 20);
+      const n = Number(c.perPlatform); const m = Number(c.idleMinutes);
+      if (!(n >= 1 && n <= TARGET_MAX)) return { error: `Results per platform: choose a number from 1 to ${TARGET_MAX}.` };
+      if (!(m >= 1 && m <= IDLE_MAX)) return { error: `Minutes without new results: choose a number from 1 to ${IDLE_MAX}.` };
       state.phase = 'starting';
-      resolveChoice({ search, web, keywords, days, pace: PACES[c.pace] ? c.pace : 'normal', groups, acceptRisk: !!c.acceptRisk, remember: !!c.remember, restart: !!c.restart });
+      resolveChoice({ search, web, keywords, days, pace: PACES[c.pace] ? c.pace : 'normal', groups, acceptRisk: !!c.acceptRisk, restart: !!c.restart, perPlatform: targetOf(n), idleMinutes: idleOf(m), comments: c.comments !== false });
       return { ok: true };
     },
     async onAction(a) {
@@ -1001,8 +1557,8 @@ async function searchWithForm(opts) {
       await sleep(1500); process.exitCode = EXIT_FORM; return;
     }
     if (!c || cancelled) { state.phase = 'cancelled'; state.message = 'Cancelled. Nothing was searched.'; console.log('Cancelled in the form. Nothing was searched.'); await sleep(1500); return; }
-    state.pace = c.pace;
-    console.log(`Chosen: search ${names(c.search)}; keywords: ${c.keywords.join(', ')}; last ${c.days} days; ${c.pace} pace.`);
+    state.pace = c.pace; state.perPlatform = c.perPlatform; state.idleMinutes = c.idleMinutes;
+    console.log(`Chosen: search ${names(c.search)}; keywords: ${c.keywords.join(', ')}; last ${c.days} days; ${c.pace} pace; ${c.perPlatform} posts per platform, each stops after ${c.idleMinutes} minute${c.idleMinutes === 1 ? '' : 's'} without a new one.`);
 
     // what the user asked to change for the future
     const toWeb = c.web.filter((p) => by[p] !== 'web' || !chosenCfg.includes(p));
@@ -1013,16 +1569,17 @@ async function searchWithForm(opts) {
       writeJson(file, cur);
       console.log(`Web search from now on: ${names(toWeb)} (your AI agent runs those searches).`);
     }
-    if (c.remember) {
+    // these choices are always kept: the next search starts from them
+    {
       const file = path.join(DIR, 'config.json'); const cur = readJson(file, {});
-      cur.platforms = [...new Set([...c.search, ...c.web])];
-      cur.keywords = [...new Set([...c.keywords, ...(cur.keywords || [])])];
+      cur.platforms = [...new Set([...(cur.platforms || PLATFORMS), ...c.search, ...c.web])];
       cur.sources = { ...(cur.sources || {}) };
       cur.sources.browser = [...new Set([...(cur.sources.browser ?? BROWSER_DEFAULT), ...c.search])];
       cur.sources.web = (cur.sources.web || []).filter((p) => !c.search.includes(p));
-      if (c.search.includes('facebook')) cur.facebookGroups = c.groups;
       writeJson(file, cur);
-      console.log('Saved these platforms and keywords as the defaults.');
+      saveLastSearch({ platforms: c.search, keywords: c.keywords, days: c.days, pace: c.pace, perPlatform: c.perPlatform, idleMinutes: c.idleMinutes, comments: c.comments },
+        { groups: c.search.includes('facebook') ? c.groups : null });
+      console.log('Saved these choices; the next search starts from them.');
     }
 
     // logins: one tab per chosen platform that is not logged in; the user logs in themselves
@@ -1068,8 +1625,8 @@ async function searchWithForm(opts) {
       console.log('Every chosen search is already done for this sweep (the form has a "repeat" option). Next: rank.js ingest');
       await sleep(1500); return;
     }
-    console.log(`Searching ${names(ready)}: ${jobs.length} searches, about ${estimateMinutes(jobs.length, ready.length, state.scrolls, pace())} minutes, with the window minimized.`);
-    state.phase = 'search'; state.progress = { index: 0, total: jobs.length };
+    console.log(`Searching ${names(ready)}: ${jobs.length} searches, about ${estimateMinutes(jobs.length, ready.length, state.scrolls, pace(), c.perPlatform, c.comments)} minutes, with the window minimized.`);
+    state.phase = 'search'; state.progress = { target: c.perPlatform, idleMinutes: c.idleMinutes, current: null, platforms: Object.fromEntries(ready.map((p) => [p, { found: 0, offTopic: 0, status: 'waiting' }])) };
     await work.bringToFront().catch(() => {});
     if (!opts['no-minimize']) await setWindow(work, 'minimized');
     const ui = {
@@ -1091,17 +1648,19 @@ async function searchWithForm(opts) {
         return answer;
       },
     };
-    result = await runJobs({ browser, page: work, jobs, days: c.days, scrolls: state.scrolls, pace: pace(), opts: runOpts, done, sweepId, skipped, ui });
+    result = await runJobs({ browser, page: work, jobs, days: c.days, scrolls: state.scrolls, pace: pace(), opts: runOpts, done, sweepId, skipped, ui,
+      target: c.perPlatform, idleMin: c.idleMinutes, terms: topicTerms(readConfig(), c.keywords), withComments: c.comments, cfg: readConfig() });
     state.skipped = [...new Set(skipped)];
-    state.phase = 'done';
-    state.message = `Found ${result.total} posts on ${names(result.searched) || 'no platform'}.${state.skipped.length ? ` Skipped: ${names(state.skipped)}.` : ''}${cancelled ? ' Stopped early; what was found is kept.' : ''}`;
-    await sleep(1500);
+    state.phase = 'done'; state.lines = result.lines; state.review = opts['review-first'] ? 'agent' : 'none';
+    state.message = `Found ${result.total} on-topic posts on ${names(result.searched) || 'no platform'}, and ${result.leads.length} potential lead${result.leads.length === 1 ? '' : 's'} in their comments.${state.skipped.length ? ` Skipped: ${names(state.skipped)}.` : ''}${cancelled ? ' Stopped early; what was found is kept.' : ''}`;
+    await sleep(2500); // the form shows the final page before its server stops
   } finally {
     clearInterval(timer);
     await form.close().catch(() => {});
-    if (browser && (browser.connected ?? browser.isConnected?.())) await closeWindow(browser, opts);
+    // without results (cancelled, or an error) the window closes; with them it stays for the pages
+    if (!result && browser && isConnected(browser)) await closeWindow(browser, opts);
   }
-  if (result) finishNote(result, [...new Set(skipped)]);
+  if (result) await finishRun(result, [...new Set(skipped)], opts, browser);
 }
 
 async function comments(opts) {
@@ -1183,6 +1742,7 @@ async function quoraPages(opts) {
   if (!seeds.length) throw new Error('No Quora URLs: pass --urls "u1,u2", or save web-search results with Quora links in leadfinder/raw/ and use --from-raw');
   const maxPages = Number(opts['max-pages'] || 15);
   const pace = PACES[opts.pace] || PACES.normal;
+  const terms = topicTerms(readConfig(), list(opts.keywords));
   const { browser, page } = await openWindow(opts);
   if (!opts['no-minimize']) await setWindow(page, 'minimized');
   const found = new Map();
@@ -1195,13 +1755,14 @@ async function quoraPages(opts) {
         await wait(pace.load);
         if (await wallOf(page) === 'check') { console.warn('  security check shown; skipping this page'); continue; }
         await humanScroll(page, 2, pace);
-        const items = await evalIn(page, extractQuora);
+        const all = (await evalIn(page, extractQuora)).map(tidyCounts);
+        const items = all.filter((it) => it.isPage || onTopic(it, terms)); // related questions that are off-topic are dropped
         let n = 0;
         for (const it of items) {
           const prev = found.get(it.url);
           if (!prev) { found.set(it.url, { ...it, foundVia: it.isPage ? 'seed' : `related to ${url}` }); n++; } else if (it.isPage) found.set(it.url, { ...prev, ...it, foundVia: 'seed' });
         }
-        console.log(`  ${items.length} questions (${items.filter((i) => i.comments === 0).length} unanswered), ${n} new`);
+        console.log(`  ${items.length} questions (${items.filter((i) => i.comments === 0).length} unanswered), ${n} new${all.length > items.length ? `; ${all.length - items.length} off-topic dropped` : ''}`);
       } catch (e) { console.warn(`  failed: ${e.message.split('\n')[0]}`); }
     }
   } finally { await browser.close().catch(() => {}); fs.rmSync(STATE, { force: true }); }
@@ -1297,7 +1858,9 @@ function plan(opts) {
   try { note = chooseBrowser({ wanted: typeof opts.browser === 'string' ? opts.browser : undefined }).note; } catch (e) { note = e.message; }
   if (opts.json) return console.log(JSON.stringify({ platforms, refused, keywords, searches: jobsFor(platforms, keywords, cfg, opts).length, browser: note }, null, 2));
   if (!platforms.length) return console.log('No platforms are set to use the browser.');
-  notice(platforms, jobsFor(platforms, keywords, cfg, opts).length, Number(opts.scrolls || 4), PACES[opts.pace] || PACES.normal, note);
+  const last = cfg.lastSearch || {};
+  notice(platforms, jobsFor(platforms, keywords, cfg, opts).length, Number(opts.scrolls || 4), PACES[opts.pace] || PACES[last.pace] || PACES.normal, note,
+    { target: targetOf(opts['per-platform'], targetOf(last.perPlatform)), idleMin: idleOf(opts['idle-minutes'], idleOf(last.idleMinutes)) });
   if (refused.length) console.log(`- Not included (account risk not accepted): ${refused.join(', ')}.`);
   if (skipped.length) console.log(`- Left out this time (--skip): ${names(skipped)}.`);
 }
@@ -1310,10 +1873,11 @@ async function main() {
   else if (cmd === 'search') await search(opts);
   else if (cmd === 'comments') await comments(opts);
   else if (cmd === 'quora-pages') await quoraPages(opts);
+  else if (cmd === 'report') await report(opts);
   else if (cmd === 'login') await login(opts);
   else if (cmd === 'status') await status(opts);
   else if (cmd === 'close') await close(opts);
-  else { console.error('Use: collect-browser.js plan | check | search | comments | quora-pages | login | status | close'); process.exitCode = 2; }
+  else { console.error('Use: collect-browser.js plan | check | search | report | comments | quora-pages | login | status | close'); process.exitCode = 2; }
 }
 
 if (isMain()) main().catch((e) => { console.error(`Error: ${e.message}`); process.exit(1); });

@@ -127,7 +127,7 @@ test('sweepPlan: browser for the safe platforms, web search for the risky ones, 
   assert.equal(plan.since, '2026-11-08');
   assert.equal(plan.days, 8);
   assert.deepEqual(plan.sources, { facebook: 'browser', quora: 'browser', reddit: 'browser', linkedin: 'web', x: 'web', instagram: 'web', tiktok: 'browser' });
-  assert.match(plan.steps.find((s) => s.source === 'browser').run, /collect-browser\.js search --platforms facebook,quora,reddit,tiktok --days 8/);
+  assert.match(plan.steps.find((s) => s.source === 'browser').run, /collect-browser\.js search --review-first --platforms facebook,quora,reddit,tiktok --days 8/);
   assert.deepEqual(plan.steps.find((s) => s.source === 'web').queries[0], { platform: 'linkedin', query: 'site:linkedin.com/posts "<keyword>" after:2026-11-08' });
 
   const moved = setup.applyInitOptions(structuredClone(setup.DEFAULT_CONFIG), { web: 'facebook,quora' });

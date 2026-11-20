@@ -1,0 +1,114 @@
+// The browser search loop (collect-browser.js runJobs) in a real headless browser, against
+// sample Quora search pages served at the real address: it keeps scrolling until each platform
+// has the posts wanted, stops when the results run out or nothing new turns up for the chosen
+// minutes, drops off-topic posts, and saves counts as numbers.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { ROOT, SCRIPTS, workspace } from './helpers.mjs';
+
+const require = createRequire(path.join(ROOT, 'package.json'));
+const exe = ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome', '/usr/bin/chromium'].find((p) => fs.existsSync(p));
+const skipNoBrowser = { skip: !exe && 'no Chrome/Edge' };
+
+// the loop saves into ./leadfinder, so it runs inside a scratch workspace
+const ws = workspace({ withRaw: false });
+process.chdir(ws.dir);
+process.on('exit', () => { process.chdir(ROOT); ws.cleanup(); });
+const cb = await import(pathToFileURL(path.join(SCRIPTS, 'collect-browser.js')).href);
+const FAST = { load: [0, 0], scroll: [0, 0], read: [0, 0], readChance: 0, between: [0, 0], platform: [0, 0] };
+
+/** A Quora search page: `first` questions, `more` added on each scroll up to `max`, plus `off` off-topic ones. */
+function searchPage({ first = 5, more = 0, max = first, off = 0, onTopic = true }) {
+  return `<!doctype html><html><body style="margin:0"><div id="list"></div><script>
+  const q = new URLSearchParams(location.search).get('q').replace(/\\W+/g, '-');
+  const list = document.getElementById('list'); let n = 0;
+  function add(k) { for (let i = 0; i < k && n < ${max}; i++, n++) {
+    const d = document.createElement('div'); d.style.height = '220px';
+    d.innerHTML = '<a href="/' + (${onTopic} ? 'How-much-does-a-new-kitchen-cost-' : 'Is-eating-out-cheaper-for-New-Yorkers-with-small-kitchens-') + q + '-' + n + '">'
+      + (${onTopic} ? 'How much does a new kitchen cost in Leeds, case ' + n + '?' : 'Is eating out cheaper than cooking for New Yorkers with small kitchens, case ' + n + '?')
+      + '</a><div>' + (n % 2 ? 'No answer yet' : '2 answers') + '</div>';
+    list.append(d); } }
+  for (let i = 0; i < ${off}; i++) { const d = document.createElement('div'); d.innerHTML = '<a href="/Should-restaurants-expect-kitchen-cooling-costs-to-rise-' + q + i + '">Should restaurants expect kitchen cooling costs to rise because of the new rules?</a><div>1 answer</div>'; list.append(d); }
+  add(${first});
+  addEventListener('scroll', () => { if (innerHeight + scrollY >= document.body.scrollHeight - 50) add(${more}); });
+  </script></body></html>`;
+}
+
+/** A Quora question page with its answers: one asks for a recommendation, one is plain chatter. */
+const QUESTION = `<!doctype html><html><body>
+  <div class="q-box dom_annotate_question_answer_item_0"><a href="/profile/Sam-Lee">Sam Lee</a>
+    <div class="spacing_log_answer_content">Can anyone recommend a kitchen fitter near Leeds? How much did your new kitchen cost to fit?</div></div>
+  <div class="q-box dom_annotate_question_answer_item_1"><a href="/profile/Jo-Park">Jo Park</a>
+    <div class="spacing_log_answer_content">We painted our living room last spring and it looked lovely.</div></div>
+  </body></html>`;
+
+async function runWith(html, { target, idleMin = 10, keywords = ['new kitchen cost', 'kitchen fitter'], withComments = false }) {
+  const pp = require('puppeteer-core');
+  const browser = await pp.launch({ headless: true, executablePath: exe, defaultViewport: { width: 1000, height: 700 } });
+  try {
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    const body = (u) => (/\/search\?/.test(u) ? html : new URL(u).pathname.length > 1 ? QUESTION : '<html><body>home</body></html>');
+    page.on('request', (r) => (r.isNavigationRequest() ? r.respond({ status: 200, contentType: 'text/html', body: body(r.url()) }) : r.abort()));
+    const jobs = keywords.map((kw) => ({ p: 'quora', kw, group: null }));
+    const log = console.log; console.log = () => {};
+    try {
+      return await cb.runJobs({ browser, page, jobs, days: 30, scrolls: 1, pace: FAST, opts: {}, done: new Set(), sweepId: 'test', skipped: [], target, idleMin, terms: keywords,
+        withComments, cfg: { keywords, offerings: ['kitchen fitting'], minScore: 4 } });
+    } finally { console.log = log; }
+  } finally { await browser.close(); }
+}
+const saved = (r) => JSON.parse(fs.readFileSync(r.saved[0], 'utf8')).items;
+
+test('search loop: keeps scrolling until the platform has the posts wanted, then stops', skipNoBrowser, async () => {
+  const r = await runWith(searchPage({ first: 4, more: 4, max: 60, off: 3 }), { target: 12 });
+  const items = saved(r);
+  assert.equal(items.length, 12, "exactly the number wanted, never more");
+  assert.match(r.lines[0], /of 12 posts \(reached 12\); 6 off-topic dropped/);
+  assert.ok(items.every((i) => /new kitchen cost/i.test(i.text)), 'off-topic questions are not saved');
+  assert.ok(items.some((i) => i.foundVia === 'kitchen fitter') && items.some((i) => i.foundVia === 'new kitchen cost'), 'the keywords share the target');
+  assert.ok(items.every((i) => typeof i.comments === 'number'), 'answer counts are numbers');
+  assert.equal(r.found.quora.length, items.length, 'the posts are handed back for the results page');
+  assert.deepEqual([...new Set(items.map((i) => i.comments))].sort(), [0, 2]);
+});
+
+test('search loop: stops a platform when its results run out', skipNoBrowser, async () => {
+  const r = await runWith(searchPage({ first: 5 }), { target: 100 });
+  assert.equal(saved(r).length, 10);
+  assert.match(r.lines[0], /10 of 100 posts \(no more results/);
+});
+
+test('search loop: stops a platform after the minutes without a new result', skipNoBrowser, async () => {
+  const r = await runWith(searchPage({ first: 3, more: 3, max: 400, onTopic: false }), { target: 5, idleMin: 0.002 });
+  assert.equal(r.saved.length, 0, 'nothing on-topic, nothing saved');
+  assert.match(r.lines[0], /0 of 5 posts \(stopped: no new post for/);
+});
+
+test('targetOf and idleOf keep the form numbers in range (idle at most 60 minutes)', () => {
+  assert.equal(cb.targetOf('40'), 40);
+  assert.equal(cb.targetOf(9999), cb.TARGET_MAX);
+  assert.equal(cb.targetOf('x'), cb.TARGET_DEFAULT);
+  assert.equal(cb.idleOf(90), 60);
+  assert.equal(cb.idleOf(0), cb.IDLE_DEFAULT);
+  assert.equal(cb.idleOf(5), 5);
+  assert.ok(cb.estimateMinutes(2, 1, 4, cb.PACES.normal, 100) > cb.estimateMinutes(2, 1, 4, cb.PACES.normal, 10), 'more posts wanted, longer estimate');
+});
+
+test('comments: each post with answers is opened and the answers asking for the business are kept as leads', skipNoBrowser, async () => {
+  const r = await runWith(searchPage({ first: 4 }), { target: 4, keywords: ['new kitchen cost'], withComments: true });
+  assert.equal(r.found.quora.length, 4);
+  assert.equal(r.commentsRead, 2, 'only the 2 posts with answers are opened');
+  assert.equal(r.leads.length, 2, JSON.stringify(r.leads.map((l) => l.comment.text)));
+  assert.ok(r.leads.every((l) => /recommend a kitchen fitter/.test(l.comment.text) && l.comment.author === 'Sam Lee' && l.comment.score >= 4));
+  const raw = JSON.parse(fs.readFileSync(r.saved.find((f) => /quora-comments-browser/.test(f)), 'utf8'));
+  assert.equal(raw.posts.length, 2);
+  assert.equal(raw.posts[0].response.comments.length, 2, 'all answers are saved; ranking scores them again');
+  assert.ok(r.lines.some((l) => /comments read on 2 of 2 posts with replies: 4 comments, 2 potential leads/.test(l)), r.lines.join(' | '));
+});
+

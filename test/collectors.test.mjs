@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -213,6 +214,31 @@ test('extractTikTok, extractInstagram and extractTikTokComments', skipNoBrowser,
   assert.deepEqual(tc, [{ id: 'Dani:how much did the whole kitchen cost??', text: 'how much did the whole kitchen cost??', author: 'Dani' }]);
 });
 
+test('comment readers: Reddit, Quora answers, Facebook and LinkedIn comments on a post page', skipNoBrowser, async () => {
+  const rd = await inPage('https://www.reddit.com/r/DIYUK/comments/abc/kitchen/', `<html><body>
+    <shreddit-comment thingid="t1_a" author="sam" depth="0"><div slot="comment"><p>Who fitted yours? Need a kitchen fitter in Leeds</p></div>
+      <shreddit-comment thingid="t1_b" author="[deleted]" depth="1"><div slot="comment"><p>Try the council list</p></div></shreddit-comment></shreddit-comment>
+    <shreddit-comment thingid="t1_c" author="x" depth="0"><div slot="comment"></div></shreddit-comment></body></html>`, cb.extractRedditComments);
+  assert.deepEqual(rd.map((c) => [c.id, c.author, c.depth]), [['t1_a', 'sam', 0], ['t1_b', null, 1]]);
+  assert.match(rd[0].text, /^Who fitted yours\?/);
+  assert.ok(!rd[0].text.includes('council'), 'a reply is not part of its parent');
+  const qa = await inPage('https://www.quora.com/How-much-is-a-new-kitchen', `<html><body>
+    <div class="dom_annotate_question_answer_item_0"><a href="/profile/Sam-Lee">Sam Lee</a><a href="/How-much-is-a-new-kitchen/answer/Sam-Lee">Answered</a>
+      <div class="spacing_log_answer_content">Around 8k for ours, does anyone know a fitter in York?</div><span>3 comments</span></div></body></html>`, cb.extractQuoraAnswers);
+  assert.equal(qa.length, 1);
+  assert.equal(qa[0].author, 'Sam Lee');
+  assert.equal(qa[0].url, 'https://www.quora.com/How-much-is-a-new-kitchen/answer/Sam-Lee');
+  assert.equal(qa[0].comments, '3');
+  const fb = await inPage('https://www.facebook.com/groups/1/posts/2/', `<html><body>
+    <div role="article" aria-label="Post"><div dir="auto">Our new kitchen</div>
+      <div role="article" aria-label="Comment by Dani Ray 2 days ago"><div dir="auto">Who did your worktops? Looking for a fitter</div></div></div></body></html>`, cb.extractFacebookComments);
+  assert.deepEqual(fb.map((c) => [c.author, c.text]), [['Dani Ray', 'Who did your worktops? Looking for a fitter']]);
+  const li = await inPage('https://www.linkedin.com/feed/update/urn:li:activity:1/', `<html><body>
+    <article class="comments-comment-entity" data-id="urn:li:comment:9"><span class="comments-comment-meta__description-title">Priya N</span>
+      <div class="comments-comment-item__main-content">We need a kitchen fitter for our office canteen, any tips?</div></article></body></html>`, cb.extractLinkedInComments);
+  assert.deepEqual(li.map((c) => [c.id, c.author]), [['urn:li:comment:9', 'Priya N']]);
+});
+
 test('pageWall: login pages and security checks are spotted, normal pages are not', skipNoBrowser, async () => {
   assert.equal(await inPage('https://www.instagram.com/accounts/login/?next=x', '<html><body>Log in</body></html>', cb.pageWall), 'login');
   assert.equal(await inPage('https://www.quora.com/', '<html><body><input type="password"></body></html>', cb.pageWall), 'login');
@@ -308,3 +334,4 @@ test('search form: served on 127.0.0.1 with a one-time token, JSON-only actions'
     assert.deepEqual(got, [{ choice: { reddit: 'search' } }, { type: 'skip', platform: 'reddit' }]);
   } finally { await form.close(); }
 });
+

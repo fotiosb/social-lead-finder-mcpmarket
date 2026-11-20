@@ -178,7 +178,7 @@ export function localOnly(baseUrl) {
   return baseUrl;
 }
 
-async function chat(s, messages, { temperature = 0.7, maxTokens = 600 } = {}) {
+export async function chat(s, messages, { temperature = 0.7, maxTokens = 600 } = {}) {
   localOnly(s.llm.baseUrl);
   const res = await fetch(`${s.llm.baseUrl}/chat/completions`, {
     method: 'POST',
@@ -191,7 +191,7 @@ async function chat(s, messages, { temperature = 0.7, maxTokens = 600 } = {}) {
   return data.choices?.[0]?.message?.content ?? '';
 }
 
-async function check(s) {
+export async function check(s) {
   try { localOnly(s.llm.baseUrl); } catch (e) { return { ok: false, ids: [], reason: e.message }; }
   try {
     const res = await fetch(`${s.llm.baseUrl}/models`, { signal: AbortSignal.timeout(10000) });
@@ -203,6 +203,51 @@ async function check(s) {
   } catch (e) {
     return { ok: false, ids: [], reason: `cannot reach ${s.llm.baseUrl} (${e.cause?.code || e.message})` };
   }
+}
+
+/**
+ * Where the local Llama stands, for the reply desk: 'ready', 'no-model' (Ollama runs but the model
+ * is not downloaded yet) or 'not-running' (Ollama is not installed or not started).
+ */
+export async function llamaStatus(s) {
+  const st = await check(s);
+  if (st.ok) return { status: 'ready', model: s.llm.model };
+  if (/cannot reach/.test(st.reason || '')) return { status: 'not-running', model: s.llm.model, reason: st.reason };
+  return { status: 'no-model', model: s.llm.model, reason: st.reason };
+}
+
+/**
+ * Downloads the model through Ollama's own API (only after the user pressed Download). Calls
+ * onProgress({status, pct}) as it goes. Needs Ollama itself; it never installs software.
+ */
+export async function pullModel(s, onProgress = () => {}) {
+  const base = localOnly(s.llm.baseUrl).replace(/\/v1$/, '');
+  const res = await fetch(`${base}/api/pull`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: s.llm.model, stream: true }) });
+  if (!res.ok || !res.body) throw new Error(`Ollama could not download ${s.llm.model} (HTTP ${res.status}). Is this Ollama, and is it up to date?`);
+  const dec = new TextDecoder(); let buf = '';
+  for await (const chunk of res.body) {
+    buf += dec.decode(chunk, { stream: true });
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line) continue;
+      let m; try { m = JSON.parse(line); } catch { continue; }
+      if (m.error) throw new Error(m.error);
+      onProgress({ status: m.status || '', pct: m.total ? Math.round((100 * (m.completed || 0)) / m.total) : null });
+    }
+  }
+  return true;
+}
+
+/** One reply's drafts from the local Llama: `n` candidates, one per angle. */
+export async function draftWithLlama(s, item, n = s.reply.candidates) {
+  const sys = systemPrompt(s);
+  const out = [];
+  for (let k = 0; k < Math.max(1, Math.min(n, ANGLES.length)); k++) {
+    const text = cleanReply(await chat(s, [{ role: 'system', content: sys }, { role: 'user', content: userPrompt(item, ANGLES[k]) }]));
+    if (text) out.push({ text, angle: ANGLES[k].split(':')[0], model: s.llm.model, flags: flagReply(text, s, item) });
+  }
+  return out;
 }
 
 async function ready(s) {
@@ -221,7 +266,7 @@ function selectItems(queue, s, opts) {
   return queue.items.filter((i) => {
     if (ids) return ids.includes(i.id);
     if (i.score < s.minScore || i.excluded) return false;
-    if (['posted', 'skipped'].includes(i.status)) return false;
+    if (['posted', 'skipped', 'off-topic'].includes(i.status)) return false;
     return opts.redo || !(i.drafts && i.drafts.length);
   }).slice(0, ids ? undefined : Number(opts.top || 10));
 }

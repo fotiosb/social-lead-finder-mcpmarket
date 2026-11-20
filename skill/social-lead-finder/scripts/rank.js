@@ -37,20 +37,77 @@ function matches(re, text) {
   return [...new Set((String(text).match(re) || []).map((m) => m.toLowerCase()))];
 }
 
-// Keyword = all its main words present, any order, simple endings ("freelance taxes" ~ "freelancer ... taxes"),
-// or written as one hashtag word ("lip filler" ~ "#lipfiller").
+// Keyword = its main words, in any order with simple endings ("freelance taxes" ~ "freelancer ... taxes"),
+// and close together: each next word of the keyword is at most MAX_GAP other words away, not counting
+// small words ("new kitchen cost" ~ "cost of a new kitchen", but not "...New Yorkers ... small kitchens").
+// Or the keyword written as one hashtag word ("lip filler" ~ "#lipfiller"). Far-apart words are off-topic.
 const STOP = new Set(['and', 'for', 'the', 'with', 'from', 'your', 'you', 'how', 'what', 'best', 'near', 'into', 'about']);
+const SMALL = new Set([...STOP, 'a', 'an', 'to', 'of', 'in', 'on', 'at', 'by', 'or', 'if', 'it', 'its', 'is', 'are', 'was', 'be', 'my', 'our', 'i', 'me', 'we',
+  'should', 'would', 'could', 'can', 'do', 'does', 'did', 'this', 'that', 'these', 'those', 'much', 'many', 'some', 'any', 'as', 'so', 'than', 'their', 'they']);
+export const MAX_GAP = 2;
 const stem = (w) => (w.length > 5 ? w.replace(/(ies|es|s|ing|ed|ers|er)$/, '') : w);
+/** "sinks" -> "sink", "taxes" -> "tax", "bodies" -> "body"; "glass" and short words stay. */
+export const singular = (w) => (w.length <= 3 ? w : /ies$/.test(w) ? `${w.slice(0, -3)}y` : /(ches|shes|sses|xes|zes)$/.test(w) ? w.slice(0, -2) : /[^su]s$/.test(w) ? w.slice(0, -1) : w);
+/** The same word in singular or plural, or with a simple ending ("fitter" ~ "fitters", "sinks" ~ "sink"). */
+const sameWord = (w, tok) => {
+  const b = singular(tok); const st = stem(tok);
+  return w === tok || w === b || w === `${b}s` || w === `${b}es` || (b.endsWith('y') && w === `${b.slice(0, -1)}ies`) || (st.length >= 4 && w.startsWith(st));
+};
+const tokensOf = (k) => (k.match(/[\p{L}\p{N}]+/gu) || []).filter((w) => !STOP.has(w));
+
+/**
+ * The business's theme words: words that appear in two or more of its multi-word keywords and
+ * offerings ("kitchen" in "kitchen fitter" and "new kitchen cost"). A one-word keyword only counts
+ * when the post also has a theme word, so "cabinets" finds "kitchen cabinet doors" but not
+ * "Trump's cabinet". With no shared word, one-word keywords count on their own.
+ */
+export function themeWords(keywords) {
+  const seen = new Map();
+  for (const k of new Set((keywords || []).map((x) => String(x).toLowerCase().trim()))) {
+    const toks = tokensOf(k);
+    if (toks.length < 2) continue;
+    for (const w of new Set(toks.map(singular))) if (!SMALL.has(w) && w.length > 2) seen.set(w, (seen.get(w) || 0) + 1);
+  }
+  return [...seen].filter(([, n]) => n >= 2).map(([w]) => w);
+}
+
+/** True when each pair of neighbouring keyword words appears close together somewhere in `words`. */
+function closeTogether(words, toks) {
+  const at = toks.map((tok) => words.flatMap((w, i) => (sameWord(w, tok) ? [i] : [])));
+  if (at.some((a) => !a.length)) return false;
+  const filler = words.map((w) => !(SMALL.has(w) || w.length < 2 || toks.some((tok) => sameWord(w, tok))));
+  const gap = (i, j) => { let n = 0; for (let k = Math.min(i, j) + 1; k < Math.max(i, j); k++) n += filler[k]; return n; };
+  for (let k = 0; k + 1 < toks.length; k++) {
+    if (!at[k].some((i) => at[k + 1].some((j) => i !== j && gap(i, j) <= MAX_GAP))) return false;
+  }
+  return true;
+}
+
 export function keywordHits(text, keywords) {
   const t = String(text || '').toLowerCase();
   const words = t.match(/[\p{L}\p{N}]+/gu) || [];
-  const has = (tok) => { const st = stem(tok); return words.some((w) => w === tok || w === `${tok}s` || w === `${tok}es` || (st.length >= 4 && w.startsWith(st))); };
+  const theme = themeWords(keywords);
+  const inTheme = (tok) => !theme.length || theme.includes(singular(tok)) || words.some((w) => theme.some((th) => sameWord(w, th)));
   return [...new Set((keywords || []).map((k) => String(k).toLowerCase().trim()).filter(Boolean))].filter((k) => {
-    const toks = (k.match(/[\p{L}\p{N}]+/gu) || []).filter((w) => !STOP.has(w));
+    const toks = tokensOf(k);
     if (toks.length > 1 && words.some((w) => w.startsWith(toks.join('')))) return true;
-    return toks.length ? toks.every(has) : t.includes(k);
+    if (!toks.length) return t.includes(k);
+    return toks.length === 1 ? words.some((w) => sameWord(w, toks[0])) && inTheme(toks[0]) : closeTogether(words, toks);
   });
 }
+
+/** The words a found post must be about: the searched keywords plus the saved keywords and offerings. */
+export const topicTerms = (cfg = {}, extra = []) => [...new Set([...extra, ...(cfg.keywords || []), ...(cfg.offerings || [])].map((k) => String(k).trim()).filter(Boolean))];
+
+/** Collectors keep a found post only when it has text and is about one of `terms` (keywordHits). */
+export function onTopic(item, terms) {
+  const text = String(item?.text || '').trim();
+  if (!text) return false;
+  return keywordHits(text, terms).length > 0;
+}
+
+/** Reply and view counts as numbers ("2", "1.2K", "No answer yet" and 2 all read the same). */
+export const tidyCounts = (it) => ({ ...it, comments: parseCount(it.comments), views: parseCount(it.views) });
 
 export function loadConfig() {
   const user = readJson(CONFIG, null);
@@ -283,6 +340,9 @@ function readRawFiles() {
   return out;
 }
 
+/** How an off-topic comment is remembered: its post's link and the start of its text. */
+export const offTopicKey = (url, text) => `${normaliseUrl(url) || url}#${String(text || '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 200)}`;
+
 export function ingest(cfg = loadConfig(), now = Date.now()) {
   const queue = readJson(QUEUE, { version: 1, items: [] });
   const byId = new Map(queue.items.map((i) => [i.id, i]));
@@ -301,8 +361,12 @@ export function ingest(cfg = loadConfig(), now = Date.now()) {
       added++;
     }
   }
+  // posts and comments the AI agent judged off-topic (collect-browser.js report --drop) stay hidden
+  const off = readJson(path.join(DIR, 'off-topic.json'), {});
+  const offPosts = new Set(off.posts || []); const offComments = new Set(off.comments || []);
   const items = [];
   for (const it of byId.values()) {
+    if (it.status === 'new' && (it.kind === 'comment' ? offComments.has(offTopicKey(it.url, it.text)) : offPosts.has(it.url))) it.status = 'off-topic';
     const s = scoreItem(it, cfg, now);
     if (s.excluded && !it.drafts?.length && it.status === 'new') { dropped[s.excluded] = (dropped[s.excluded] || 0) + 1; continue; }
     Object.assign(it, { score: s.score, reasons: s.reasons, excluded: s.excluded || undefined });

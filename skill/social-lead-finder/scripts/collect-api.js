@@ -9,12 +9,15 @@
 //
 //   node collect-api.js plan     [--platforms a,b] [--keywords "a,b"] [--days N]   calls and credits (no network)
 //   node collect-api.js search   [--platforms a,b] [--keywords "a,b"] [--days N] [--max-keywords 5] --confirm
+//                                lists the posts found (ids p1..) and writes leadfinder/results.html; collect-browser.js report shows it
 //   node collect-api.js comments [--platform tiktok|instagram] [--top 5] [--urls "u1,u2"] --confirm
 //   node collect-api.js credits                                                     remaining credits
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sourcesFor, API_PLATFORMS, pickPosts, platformName, PLATFORMS } from './setup.js';
+import { onTopic, tidyCounts, topicTerms } from './rank.js';
+import { makeRun, saveRun, runListing, writeReports } from './review.js';
 
 const isMain = () => !!process.argv[1] && path.resolve(fileURLToPath(import.meta.url)).toLowerCase() === path.resolve(process.argv[1]).toLowerCase();
 const DIR = path.resolve('leadfinder');
@@ -131,14 +134,16 @@ async function search(opts) {
   if (!opts.confirm) return console.log('Nothing was sent. Ask the user to approve the credits, then run again with --confirm.');
   const key = apiKey(opts);
   const found = {};
+  const terms = topicTerms(cfg, plan.keywords);
   let ok = 0;
   for (const c of plan.calls) {
     try {
       const json = await call(key, c.req);
-      const items = mapResponse(c.platform, json, { group: c.req.params.url }).map((it) => ({ ...it, foundVia: c.keyword || 'group' }));
+      const all = mapResponse(c.platform, json, { group: c.req.params.url }).map((it) => tidyCounts({ ...it, foundVia: c.keyword || 'group' }));
+      const items = all.filter((it) => onTopic(it, terms)); // off-topic matches are dropped here
       (found[c.platform] ||= []).push(...items);
       ok++;
-      console.log(`  ${c.platform.padEnd(9)} ${c.keyword ? `"${c.keyword}"` : c.req.params.url}: ${items.length} posts`);
+      console.log(`  ${c.platform.padEnd(9)} ${c.keyword ? `"${c.keyword}"` : c.req.params.url}: ${items.length} posts${all.length > items.length ? ` (${all.length - items.length} off-topic dropped)` : ''}`);
     } catch (e) {
       console.warn(`  ${c.platform.padEnd(9)} ${c.keyword || c.req.params.url}: failed (${e.message})`);
       if (e.fatal) break;
@@ -147,6 +152,12 @@ async function search(opts) {
   }
   const files = Object.entries(found).filter(([, v]) => v.length).map(([p, items]) => saveRaw(`${p}-scrapecreators`, { source: 'scrapecreators', platform: p, collectedAt: new Date().toISOString(), days: plan.days, items }));
   console.log(`Done: ${ok}/${plan.calls.length} calls worked.${files.length ? ` Saved ${files.map((f) => path.basename(f)).join(', ')}.` : ''}`);
+  // the same run record and pages as a browser search; they open in the search window with collect-browser.js report
+  const run = saveRun(makeRun({ found }, { review: 'agent', title: 'Search results (ScrapeCreators)' }));
+  console.log('');
+  runListing(run);
+  const pages = writeReports(run);
+  console.log(`Pages: ${pages.results}. Check the posts above, then show them: node scripts/collect-browser.js report [--drop p3,p7]`);
   console.log('Next: node scripts/rank.js ingest' + (found.tiktok?.length || found.instagram?.length ? ', then setup.js posts and collect-api.js comments for TikTok/Instagram comments' : ''));
 }
 

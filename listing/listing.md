@@ -32,15 +32,27 @@ helpful replies, so you can show up as the expert without hours of scrolling.
 
 ### Pick your platforms
 Facebook groups · Quora · Reddit · LinkedIn · X (Twitter) · Instagram · TikTok: one, several or
-all. On Instagram and TikTok it reads the **comments** under matching posts, where people ask
-"how much was it?" and "where can I get this?".
+all. It also reads the **comments** under every post it finds, where people ask "how much was
+it?" and "where can I get this?", and lists those people as leads too.
 
 ### Runs on your computer, with your own logins
 - **No API keys, no subscriptions.** It opens a separate window of your own browser (Chrome,
   Edge or Brave), with its own profile.
 - **You choose every time.** Each search opens on a simple form showing which platforms you're
-  logged in to. Pick one platform or all of them, logged in or not, plus the keywords and how
-  far back to look.
+  logged in to. Pick one platform or all of them, logged in or not, plus the keywords, how far
+  back to look and how many posts you want from each platform. The form remembers your last
+  choices.
+- **It keeps going until it has what you asked for.** Each platform is searched until it has
+  the number of posts you set, or until a time limit you choose (up to 60 minutes) passes
+  without a new one.
+- **Two clear reports.** When it's done, *Search results* and *Leads in comments* open in the
+  same window, every post a click away and each post's leads folded neatly under it. Your AI
+  agent checks them first and drops anything that isn't really about your business.
+- **Reply your way.** Tick the posts and comments you want to answer (or a whole platform at
+  once), then write the replies yourself, or have them filled in by your own AI agent or by a
+  free Llama model on your computer (it offers the download). The reply desk takes you through
+  them one by one: check, edit, and one click puts each reply into the platform's own reply box,
+  ready for you to post.
 - **You stay in control of your accounts.** For any platform you pick that isn't logged in, its
   login page opens and you log in yourself; it never sees your password.
 - **Slow and human-paced.** It reads a few searches at a time with pauses, then minimizes the
@@ -54,8 +66,8 @@ all. On Instagram and TikTok it reads the **comments** under matching posts, whe
    you are and which platforms to search.
 2. **Search and rank.** It suggests keywords in your customers' words, searches, then scores
    every question by buying intent ("anyone recommend", "how much", "worth it"), how few
-   replies it has, recency and your location. Competitors, company pages and promotional posts
-   are filtered out.
+   replies it has, recency and your location. Off-topic posts that only share a word with your
+   keywords are dropped, along with competitors, company pages and promotional posts.
 3. **Draft replies.** 2-3 candidate replies per question, in each platform's style: no
    marketing tone on Reddit, under 280 characters on X, under 150 on TikTok. Drafts never invent
    results, and any mention of your business comes with a disclosure.
@@ -72,7 +84,7 @@ Say *"run my weekly lead sweep"*. It only searches since the last run, skips wha
 handled, and continues where it stopped if a login was needed.
 
 ### Safe by design
-It never posts, comments, likes, follows or messages anyone. It doesn't visit personal profiles
+It never posts, comments, likes, follows or messages anyone by itself: every reply is posted by you, with the platform's own button. It doesn't visit personal profiles
 or collect contact details. A lead is the public question, its link and the author's display
 name.
 

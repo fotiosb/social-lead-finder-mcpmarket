@@ -132,7 +132,7 @@ export function sweepPlan(cfg, sinceMs, now = Date.now()) {
   const of = (s) => Object.keys(by).filter((p) => by[p] === s);
   const plan = { since: day(sinceMs), days, sources: by, steps: [] };
   if (of('api').length) plan.steps.push({ source: 'api', platforms: of('api'), run: `node scripts/collect-api.js search --platforms ${of('api').join(',')} --days ${days}` });
-  if (of('browser').length) plan.steps.push({ source: 'browser', platforms: of('browser'), run: `node scripts/collect-browser.js search --platforms ${of('browser').join(',')} --days ${days}` });
+  if (of('browser').length) plan.steps.push({ source: 'browser', platforms: of('browser'), run: `node scripts/collect-browser.js search --review-first --platforms ${of('browser').join(',')} --days ${days}` });
   if (of('web').length) plan.steps.push({ source: 'web', platforms: of('web'), queries: of('web').map((p) => ({ platform: p, query: `${SITE_FILTERS[p]} "<keyword>" after:${day(sinceMs)}` })) });
   return plan;
 }

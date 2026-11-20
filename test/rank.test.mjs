@@ -166,6 +166,46 @@ test('keywordHits: any word order, simple endings, no false prefix hits on short
   assert.deepEqual(h('How do I stop my puppy biting?', ['dog training']), []);
 });
 
+test('keywordHits: the keyword words must be close together, so loose matches are off-topic', () => {
+  const K = ['kitchen fitter', 'new kitchen cost'];
+  const h = (t) => rank.keywordHits(t, K);
+  assert.deepEqual(h('How do I know if a kitchen worktop fitter in London is truly experienced?'), ['kitchen fitter']);
+  assert.deepEqual(h('How accurate is a kitchen cost calculator when planning a new kitchen renovation?'), ['new kitchen cost']);
+  assert.deepEqual(h('How much does a new kitchen installation cost in Oxfordshire?'), ['new kitchen cost']);
+  assert.deepEqual(h('How much does it cost to put in a new kitchen?'), ['new kitchen cost']);
+  assert.deepEqual(h('Is eating out or ordering delivery more cost-effective for New Yorkers than trying to cook in small kitchens?'), []);
+  assert.deepEqual(h('Should a restaurant owner expect their kitchen cooling costs to go up because of the new A2L refrigerant standards?'), []);
+  assert.deepEqual(h('Best kitchen fitters in Leeds?'), ['kitchen fitter']);
+  assert.deepEqual(h('#kitchenfitter life'), ['kitchen fitter']);
+});
+
+test('keywordHits: plural keywords match the singular, and one-word keywords need a theme word', () => {
+  const K = ['kitchen fitter', 'new kitchen cost', 'kitchen design', 'cabinets', 'sinks'];
+  assert.deepEqual(rank.themeWords(K), ['kitchen']);
+  const h = (t) => rank.keywordHits(t, K);
+  assert.deepEqual(h('What is the best kitchen sink material?'), ['sinks'], 'plural keyword, singular in the post');
+  assert.deepEqual(h('Should I get new kitchen cabinet doors?'), ['cabinets']);
+  assert.deepEqual(h("Is Trump's cabinet the worst ever?"), [], 'another meaning: no theme word');
+  assert.deepEqual(h('Why does my sink smell?'), []);
+  assert.deepEqual(h('Which cabinets suit a small kitchen?'), ['cabinets']);
+  assert.deepEqual(rank.keywordHits('Which taxes do I owe?', ['taxes', 'bookkeeping for freelancers']), ['taxes'], 'no shared theme word: one-word keywords count alone');
+  assert.equal(rank.singular('bodies'), 'body');
+  assert.equal(rank.singular('taxes'), 'tax');
+  assert.equal(rank.singular('glass'), 'glass');
+});
+
+test('onTopic and tidyCounts: what the collectors keep, with counts as numbers', () => {
+  const terms = rank.topicTerms({ keywords: ['kitchen fitter'], offerings: ['kitchen design'] }, ['new kitchen cost']);
+  assert.deepEqual(terms, ['new kitchen cost', 'kitchen fitter', 'kitchen design']);
+  assert.equal(rank.onTopic({ platform: 'quora', text: 'Any tips on kitchen design for a small flat?' }, terms), true);
+  assert.equal(rank.onTopic({ platform: 'quora', text: 'Is eating out cheaper than cooking for New Yorkers?' }, terms), false);
+  assert.equal(rank.onTopic({ platform: 'tiktok', text: '' }, terms), false, 'a video without a caption is dropped');
+  assert.equal(rank.onTopic({ platform: 'reddit', text: '' }, terms), false);
+  assert.deepEqual(rank.tidyCounts({ comments: '2', views: '1.2K' }), { comments: 2, views: 1200 });
+  assert.deepEqual(rank.tidyCounts({ comments: 0, views: null }), { comments: 0, views: null });
+  assert.deepEqual(rank.tidyCounts({ comments: 'No answer yet' }), { comments: 0, views: null });
+});
+
 test('normaliseRecord: real Agensi tool shapes (Facebook search, Google/Serper results)', () => {
   const fb = rank.normaliseRecord({
     url: 'https://www.facebook.com/groups/123/posts/456/?__cft__[0]=x', type: 'post', message: 'Has anyone used a bookkeeper for their freelance business?',

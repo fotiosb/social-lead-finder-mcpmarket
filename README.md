@@ -15,7 +15,7 @@ a person edits and posts. **Nothing is posted automatically.**
 
 | Source | Default for | Cost | Notes |
 |---|---|---|---|
-| **The buyer's own browser** | Facebook, Quora, Reddit, TikTok | free | A separate window of their default browser (Chrome, Edge, Brave, Chromium, Vivaldi) with its own profile. Each run opens on a search form showing every platform's login status; the user picks what to search (one or several, logged in or not), logs in themselves where needed, then it browses slowly and minimized. |
+| **The buyer's own browser** | Facebook, Quora, Reddit, TikTok | free | A separate window of their default browser (Chrome, Edge, Brave, Chromium, Vivaldi) with its own profile. Each run opens on a search form showing every platform's login status; the user picks what to search (one or several, logged in or not), how many posts per platform and after how many minutes without a new post a platform stops (up to 60), logs in themselves where needed, then it browses slowly and minimized. The form opens with the last search's settings. Chrome 136+ won't let tools control the everyday profile, so the window has its own, and logins made there stay saved. |
 | **The agent's web search** | LinkedIn, X, Instagram | free | `site:` searches; less detail. These platforms restrict accounts that browse automatically, so the browser is opt-in for them (`--browser-ok`). |
 | **ScrapeCreators API** | none (optional) | the buyer's own credits | `SCRAPECREATORS_API_KEY`; all platforms but Quora. |
 
@@ -74,13 +74,24 @@ node $S/setup.js init --name "Acme Dog Training" --location "Leeds" \
   --keywords "puppy biting,crate training" --platforms "reddit,facebook,tiktok,linkedin"
 node $S/setup.js sweep                         # the plan: browser / web search / API per platform
 node $S/collect-browser.js plan                # what will happen, before any window opens
-node $S/collect-browser.js search --days 30           # the window opens on the search form: tick platforms
-#   (logged in or not), keywords, days, pace -> log in where needed -> it minimizes and searches
+node $S/collect-browser.js search --review-first --days 30   # the window opens on the search form: tick
+#   platforms (logged in or not), keywords, days, pace, posts per platform, minutes without a new post
+#   -> log in where needed -> it minimizes and searches each platform until it has that many
+#   on-topic posts (off-topic ones are dropped) or the minutes pass without a new one
+#   -> it reads the comments of every post found and keeps the ones that could be leads
+#   -> it lists posts (p1..) and comment leads (c1..) for the agent to check
+node $S/collect-browser.js report --drop p3,c2  # drop what isn't really on topic; opens "Search results"
+#   and "Leads in comments" (foldable per post) as tabs in the same window; the search tab closes.
+#   Tick what to answer (select all per platform / per post), then: write the replies yourself, or
+#   fill them in with a free local Llama 3.1 8B (offered for download) or your own AI agent
+#   -> the reply desk: list on the left, reply form on the right; its button puts the reply in
+#   the platform's own reply box, and you press the platform's button to post it
+node $S/collect-browser.js report --drafts drafts.json  # your AI agent's drafts, after it exited with 6
 # fallbacks without the form:
 node $S/collect-browser.js check                       # which are logged in; in a terminal, tick and start
-node $S/collect-browser.js search --no-form --platforms reddit,tiktok --logged-in-only
-node $S/setup.js posts && node $S/collect-browser.js comments
-node $S/rank.js ingest
+node $S/collect-browser.js search --no-form --review-first --platforms reddit,tiktok --logged-in-only --per-platform 30 --idle-minutes 10
+node $S/setup.js posts && node $S/collect-browser.js comments   # comments of posts found by web search or the API
+node $S/rank.js ingest                         # then the agent marks off-topic ones: review.js set <ids> --status off-topic
 node $S/draft.js brief --top 10        # agent drafting; or: ollama pull llama3.1:8b && node $S/draft.js run
 node $S/review.js --serve              # http://localhost:4477
 ```
@@ -101,7 +112,7 @@ skill, and fill in the listing from [`listing/listing.md`](listing/listing.md).
 Users are responsible for complying with each platform's terms (including rules on automated
 access, and subreddit rules on self-promotion) and with local advertising, regulated-industry
 and privacy law. The skill:
-- never posts, comments, likes, follows or messages anyone
+- never posts, comments, likes, follows or messages anyone by itself (the reply desk fills the reply box; you press the platform's button)
 - never handles passwords: users log in themselves, and it stops for logins and security checks
 - browses slowly, a few searches per run, and does not get around security checks
 - does not visit personal profiles or collect contact details

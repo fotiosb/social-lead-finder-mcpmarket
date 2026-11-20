@@ -1,6 +1,6 @@
 ---
 name: social-lead-finder
-description: Finds people asking questions related to whatever the user sells (any product, service or niche) on Facebook groups, Quora, Reddit, LinkedIn, X (Twitter), Instagram and TikTok - the user picks one, several or all. Searches in the user's own browser with their own logins at a slow, human pace (no API keys), with free web search and an optional ScrapeCreators key as alternatives. Ranks the questions by buying intent, freshness and how few replies they have, drafts helpful replies (written by the user's AI agent, or by a free local Llama model to avoid AI usage charges) and builds a review page where a person edits and posts each reply. Supports weekly sweeps that pick up only new questions. Use when the user wants leads, community questions to answer, social listening for buying intent, or reply drafts for these platforms. It never posts, comments or messages anyone.
+description: Finds people asking questions related to whatever the user sells (any product, service or niche) on Facebook groups, Quora, Reddit, LinkedIn, X (Twitter), Instagram and TikTok - the user picks one, several or all. Searches in the user's own browser with their own logins at a slow, human pace (no API keys), with free web search and an optional ScrapeCreators key as alternatives. Ranks the questions by buying intent, freshness and how few replies they have, reads the comments under each post for more leads, and opens a reply desk where the user ticks what to answer and writes each reply or has it filled in by their own AI agent or a free local Llama model, then posts it with the platform's own button. Supports weekly sweeps that pick up only new questions. Use when the user wants leads, community questions to answer, social listening for buying intent, or reply drafts for these platforms. It never posts, comments or messages anyone by itself.
 license: Commercial. Licensed to the purchaser for their own use under MCP Market's buyer terms; do not resell or redistribute.
 metadata:
   version: 2.0.0
@@ -15,15 +15,18 @@ platforms to search. The skill then:
 1. Finds the questions those people ask on the chosen platforms: **Facebook groups, Quora,
    Reddit, LinkedIn, X (Twitter), Instagram and TikTok** (one, several or all).
 2. Ranks the ones most worth answering.
-3. Drafts replies: written by you (the user's AI agent) by default, or by a free local Llama
-   model if the user does not want to spend their AI subscription or credits on drafting.
-4. Builds a review page where a person edits, posts and marks each reply.
+3. Shows two pages, **Search results** and **Leads in comments** (people asking in the comments),
+   where the user ticks the ones to answer.
+4. Opens the **reply desk** for those: the user writes each reply, or has it filled in by you
+   (their AI agent) or by a free Llama model on their own computer, checks it, and posts it with
+   the platform's own button.
 
 ## Ground rules (always follow)
 
 - **No automated activity:** never post, comment, react, vote, follow, send messages or
-  friend/connection requests on the user's behalf. Your job ends at the review page; the
-  user posts.
+  friend/connection requests on the user's behalf. When the user presses a reply's button in
+  the reply desk, the script puts that reply into the platform's reply box; the user always
+  presses the platform's own button. Never add anything that presses it.
 - **Logins are the user's:** never type, ask for, read or store a password or login code. When
   a script says LOGIN NEEDED, the user logs in themselves in the window it opened.
 - **No getting around security checks:** when a site shows a puzzle, "confirm it's you" or a
@@ -49,11 +52,12 @@ they read and write `./leadfinder/` there. Only `collect-browser.js` needs a pac
 | Script | Network | What it does |
 |---|---|---|
 | `setup.js` | none | `init` settings, `sweep` plan and date window, `posts` (Instagram/TikTok posts to read comments from) |
-| `collect-browser.js` | the chosen platforms, in the user's browser | `search` (opens the search form first), `plan`, `check`, `comments`, `quora-pages`, `login`, `status`, `close` |
+| `collect-browser.js` | the chosen platforms, in the user's browser | `search` (opens the search form first), `report` (results, leads and the reply desk), `plan`, `check`, `comments`, `quora-pages`, `login`, `status`, `close` |
 | `form.js` | 127.0.0.1 only | the search form `collect-browser.js search` shows in the window (not run directly) |
+| `desk.js` | 127.0.0.1 only | the results, leads and reply desk pages `collect-browser.js report` shows (not run directly) |
 | `collect-api.js` | api.scrapecreators.com (optional) | `plan`, `search`, `comments`, `credits` with the user's own key |
 | `rank.js` | none | `ingest` all saved results into one ranked queue |
-| `draft.js` | local Llama only (optional) | `brief`/`save` for your drafts; `suggest`/`run` with Llama |
+| `draft.js` | local Llama only (optional) | `brief`/`save` for your drafts; `suggest`/`run` with Llama (the reply desk uses it too) |
 | `review.js` | 127.0.0.1 only | review page (`--serve` saves marks live), `list`, `set` statuses |
 
 **Where the posts come from.** Each platform uses one of three sources:
@@ -88,10 +92,11 @@ Ask these in plain words. The answers drive everything else.
    browser for Facebook, Quora, Reddit and TikTok, and web search for LinkedIn, X and Instagram.
    Ask whether they also want their browser used for X, Instagram or LinkedIn (account risk:
    those platforms can restrict accounts), and whether they have a ScrapeCreators key.
-8. **Drafting:** who writes the reply drafts?
-   - **You, their AI agent (default):** best quality, no installs, uses their AI plan or credits.
-   - **Free local Llama:** runs on their computer through Ollama, so drafting costs nothing in AI
-     usage. Needs a one-time install (see **Optional: local Llama**).
+8. **Drafting:** tell them that after each search they choose, in the reply desk, how the replies
+   they want get written: **by themselves**, by **a free Llama 3.1 8B on their own computer**
+   (no AI charges; the desk offers the one-time download, about 4.9 GB, and needs the free
+   Ollama app), or by **you, their AI agent** (best quality, uses their AI plan). The
+   `--drafting` setting below only sets who drafts for the ranked queue (step 7b).
 9. **Replies:** reply language, and whether replies may mention the business. The default is
    no; "soft" allows one mention with a disclosure.
 
@@ -143,17 +148,53 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      browser profile is not touched;
    - it opens on a form listing every platform with its login status. There they choose what to
      search this time: one platform or several, logged in or not, plus the keywords, the date
-     window and the pace. They can also move a platform to free web search;
+     window, the pace, **how many posts to find per platform** and **how many minutes (up to 60)
+     a platform may go without a new post before it stops**. They can also move a platform to
+     free web search. The form opens with the settings of their last search, and whatever they
+     choose is saved for next time;
    - for each chosen platform that isn't logged in, its login page opens and **they log in
      themselves** (the tool never sees passwords). The form notices each login by itself;
+   - logins they make in that window stay saved there, so each platform needs logging in only
+     once (Chrome doesn't let tools use their everyday profile, so those logins don't carry over);
    - then the window is minimized and it browses slowly, like a person (the form shows the
-     estimated time), and it only reads: it never posts or messages.
-3. Run the `collect-browser.js search ...` command from the sweep plan (its `--platforms` are
-   only pre-ticked in the form). It waits for the user, so run it in the background if you can.
-   The user can restore the window at any time to watch progress on the form, or press Stop.
+     estimated time), and it only reads: it never posts or messages. Each platform is searched,
+     keyword after keyword, until it has the number of posts wanted, or until no new post has
+     turned up for the chosen minutes; then the next platform starts. Posts that are not about
+     the keywords, and TikTok or Instagram posts without a caption, are dropped as they are found
+     and are not counted;
+   - then (unless they untick it on the form) it opens each post found that has replies and reads
+     its comments (on Quora, its answers): people asking there are leads too;
+   - at the end two pages open in new tabs of that same window, **Search results** and **Leads in
+     comments**, after you have checked them. The search tab closes; the form tab stays.
+3. Run the `collect-browser.js search --review-first ...` command from the sweep plan, as printed (its
+   `--platforms` are only pre-ticked in the form). It waits for the user, so run it in the
+   background if you can. The user can restore the window at any time to watch progress on the
+   form, or press Stop.
 4. Handle how it ends:
-   - **exit 0:** done (or the user cancelled; the output says which). If it printed **SKIPPED:**,
-     tell the user which platforms were left out and how to include them later.
+   - **exit 0:** done (or the user cancelled; the output says which). It prints one line per
+     platform, such as `Quora: 25 of 25 posts (reached 25); 9 off-topic dropped`, or
+     `(stopped: no new post for 10 minutes)`, or `(no more results for these keywords)`. Pass
+     these on. If it printed **SKIPPED:**, tell the user which platforms were left out and how to
+     include them later.
+     With comments read, a second line per platform says how many were read and how many
+     potential leads they hold.
+   - It then prints **RESULTS**, one line per post with an id (`p1`, `p2`, ...: replies, text,
+     link), and **LEADS IN COMMENTS**, one line per comment that could be a lead (`c1`, `c2`, ...:
+     the post it is on, score, author, text), and ends with **REVIEW NEEDED**.
+   - **Check them now, before the user sees them.** Word matching can't judge meaning: read each
+     post and each lead against what the business offers and who its customers are (step 1). Drop
+     the ones that are not really about it, for example "can I bathe my baby in the kitchen sink"
+     for a kitchen fitter, a landlord weighing up a new roof, or a restaurant's cooling costs, and
+     comments that are only chatter, praise or a competitor's advert:
+     `node scripts/collect-browser.js report --drop p3,p8,c2` (a dropped post takes its leads with
+     it; plain `report` when everything is fine). When unsure, keep it. This opens both pages in
+     the Social Lead Finder window and remembers what you dropped (`leadfinder/off-topic.json`),
+     so ranking never brings it back. `report --list` shows the run again (`--json` for data).
+     Run `report` **in the background**: it keeps the reply desk open (step 7a) until the user
+     closes it there or closes the window.
+   - Then show the user a short version of both listings in the chat and say how many you
+     dropped and why, in one line. The pages are `leadfinder/results.html` and
+     `leadfinder/leads.html` (each post's leads fold open and shut).
    - **exit 5, FORM NOT SUBMITTED:** nothing was chosen within 30 minutes (`--form-timeout`).
      Ask whether to open it again.
    - If a search page asks for a login or shows a security check mid-run, the window is restored
@@ -170,8 +211,12 @@ can't show a page), add `--no-form`:
      in the window and tells you when done;
    - **skip it this time:** leave it out;
    - **use free web search for it from now on:** `node scripts/setup.js init --web <them>`.
-2. Run `node scripts/collect-browser.js search --no-form --platforms <picked> --logged-in-only --days <N>`.
-   `--logged-in-only` skips a platform whose login has gone instead of stopping.
+2. Ask how many posts they want per platform (default 25, up to 500) and after how many minutes
+   without a new post a platform should stop (default 10, up to 60). Then run
+   `node scripts/collect-browser.js search --no-form --review-first --platforms <picked> --logged-in-only --days <N> --per-platform <posts> --idle-minutes <minutes>`
+   (`--no-comments` to skip reading the comments). Then check the results as above.
+   `--logged-in-only` skips a platform whose login has gone instead of stopping. Left out, these
+   options come from the last search, which is saved in `config.json` (`lastSearch`).
 3. Without `--logged-in-only`, a missing login stops the run: **exit 3, LOGIN NEEDED** (the user
    logs in in the window, then you run the same command again; it continues where it stopped, or
    add `--skip <them>`). **Exit 4, CHECK NEEDED** means a security check: the user completes it,
@@ -200,13 +245,16 @@ pages it found (no login needed) and adds answer counts and related unanswered q
 **c) ScrapeCreators API (optional).** Run `node scripts/collect-api.js plan` and tell the user
 how many credits the search uses. With their OK, run
 `node scripts/collect-api.js search --confirm` (add `--platforms` and `--days` from the plan).
+It prints the posts with ids like a browser search; check them the same way and show the page
+with `node scripts/collect-browser.js report --drop <ids>`.
 The key comes from the `SCRAPECREATORS_API_KEY` environment variable: the user sets it
 themselves. Do not write the key into any file or ask them to paste it into the chat.
 
-### 5. Instagram and TikTok: read the comments
+### 5. Comments found another way
 
-On these platforms the people asking ("how much was it?", "where can I get this?") are in the
-comments, not the posts. After the searches:
+A browser search already reads the comments of every post it finds (step 4a). For posts that came
+from web search or the API, and on Instagram and TikTok, where the people asking ("how much was
+it?", "where can I get this?") are mostly in the comments:
 
 1. Run `node scripts/setup.js posts`. It lists the posts worth reading: ones with comments that
    match the keywords and have not been read yet.
@@ -215,11 +263,17 @@ comments, not the posts. After the searches:
 
 Each post's comments are saved with the post they belong to.
 
-### 6. Rank
+### 6. Rank, and drop what is off-topic
 
-Run `node scripts/rank.js ingest`. It merges every raw file, removes duplicates and posts by
-excluded authors, company pages and creators replying under their own posts. It then scores each
-question on:
+Run `node scripts/rank.js ingest`. It merges every raw file (browser, web search and API alike),
+removes duplicates and posts by excluded authors, company pages and creators replying under
+their own posts, and drops **off-topic** posts: a keyword only counts when its words are close
+together in the post ("new kitchen cost" matches "cost of a new kitchen", not "...New Yorkers ...
+small kitchens"), plural or singular alike ("sinks" matches "kitchen sink"). A one-word keyword
+also needs one of the business's theme words, the words shared by two or more of its multi-word
+keywords and offerings: with "kitchen fitter" and "new kitchen cost", "cabinets" matches "kitchen
+cabinet doors" but not "Trump's cabinet". Suggest multi-word keywords where you can. It then
+scores each question on:
 
 - keyword and offering matches (with the post, for comments)
 - question phrasing and buying intent ("can anyone recommend", "how much", "worth it")
@@ -229,13 +283,51 @@ question on:
 - mentions of the business location
 - TikTok's own purchase-intent flag
 
+What you dropped after the search (`report --drop`) stays dropped here. Word matching can't
+judge meaning, so **then check the new questions you have not checked yet**, such as web search
+results, yourself: run
+`node scripts/review.js list --status new --json --top 100` (add `--fresh` on a weekly sweep),
+read each one against what the business offers and who its customers are (step 1), and mark the
+ones that are not about that, for example a landlord weighing up roof repairs for a kitchen
+fitter, or a restaurant's cooling costs:
+`node scripts/review.js set <id> <id> --status off-topic`. Off-topic posts are hidden from the
+lists, the drafts and the review page, and a later ingest never brings them back. When unsure,
+keep the post. Tell the user how many you marked and why, in one line.
+
 Show the user the top results (`node scripts/review.js list --top 20`, add `--fresh` on a weekly
 sweep). If the list is noisy, adjust `keywords`, `excludeAuthors` or `minScore` and ingest again.
 That is free because nothing is fetched.
 
-### 7. Draft replies
+### 7. Replies
 
-Each draft follows the business details and rules in the config, plus a platform note. For
+**a) The reply desk (after a browser search).** `collect-browser.js report` opens **Search
+results** and **Leads in comments** in the Social Lead Finder window, with a checkbox on every
+post and comment, **Select all** for each platform, and, on the leads page, one for every post's
+comments. At the bottom the user chooses how the replies get written:
+
+- **Write the replies myself:** the reply desk opens with empty forms.
+- **Fill in the replies with AI**, with either:
+  - **Llama 3.1 8B, free, on this computer:** the desk checks for it. If Ollama is missing it
+    links to the free download (ollama.com/download); if the model is missing it offers a
+    **Download** button (about 4.9 GB, once, through Ollama). Llama then fills in each reply in
+    the background. Nothing leaves the computer.
+  - **My own AI agent (you):** the desk saves a brief to `leadfinder/drafts-needed.json`, the
+    page says you are writing, and `report` ends with **exit 6, DRAFTS NEEDED** and prints the
+    brief. Write the drafts as it says (same rules as below), save them as
+    `[{"id": "p1", "drafts": ["...", "..."]}]` and run, in the background,
+    `node scripts/collect-browser.js report --drafts <file>`. The desk opens again on the
+    drafts. Then tell the user they are ready in the window.
+
+The reply desk lists the selected items on the left; on the right, the post or comment, the
+drafts to pick from, an editable reply, and one button named after the platform (**Comment on
+Reddit**, **Answer on Quora**, **Reply on X** and so on). That button opens the post in another
+tab of the window and puts the reply into the platform's reply box (under the person's own
+comment where it can find it) and copies it. The user checks it there and presses the
+platform's own button, then **Mark as posted** in the desk. Its choices are saved in
+`leadfinder/reply-desk.json`. When `report` ends, it prints how many were posted, put in a
+reply box or skipped; pass that on.
+
+**b) Drafts for the ranked queue** (weekly sweeps, web search and API results). Each draft follows the business details and rules in the config, plus a platform note. For
 example, Reddit replies avoid any marketing tone, X replies stay under 280 characters and
 TikTok replies under 150. Each item gets 2 candidate drafts (`reply.candidates`, up to 3), each
 from a different angle. Drafts are flagged for risky wording, links, undisclosed business
@@ -284,7 +376,7 @@ questions again:
 1. `setup.js sweep`
 2. The searches it lists (step 4); the browser keeps the user's logins, so usually no login is needed
 3. `setup.js posts` and comments (step 5)
-4. `rank.js ingest`
+4. `rank.js ingest`, then mark off-topic posts (step 6)
 5. `review.js list --fresh`
 6. Drafting (step 7), which only drafts questions without drafts
 7. `review.js --serve --fresh`
@@ -296,8 +388,9 @@ they are at the computer, or schedule only the web-search and API parts.
 
 ## Optional: local Llama
 
-Use this when the user picked `--drafting llama`. Any OpenAI-compatible local server works; the
-default is Ollama at `http://localhost:11434/v1` with `llama3.1:8b`.
+The reply desk offers this itself (step 7a). By hand, or for `--drafting llama`: any
+OpenAI-compatible local server works; the default is Ollama at `http://localhost:11434/v1` with
+`llama3.1:8b`.
 
 1. Install Ollama from https://ollama.com (free).
 2. Run `ollama pull llama3.1:8b` (about a 5 GB download, once).
@@ -336,6 +429,12 @@ ones.
 | `leadfinder/config.json` | settings |
 | `leadfinder/raw/` | saved search results and comment lists |
 | `leadfinder/questions.json` | the ranked queue, with drafts, statuses and the current sweep |
+| `leadfinder/results.html` | the last search's posts, each with a link (before ranking) |
+| `leadfinder/leads.html` | the potential leads in the comments of those posts, one foldable section per post |
+| `leadfinder/last-run.json` | the last search's posts and comment leads with their ids (`report --list`) |
+| `leadfinder/off-topic.json` | posts and comments you dropped as off-topic; ranking keeps them out |
+| `leadfinder/reply-desk.json` | the reply desk: what was ticked, each reply, and what was posted or skipped |
+| `leadfinder/drafts-needed.json` | the brief for you when the user picks their own AI agent in the desk |
 | `leadfinder/review.html`, `review.csv` | the review page and spreadsheet |
 | `leadfinder/browser-profile/` | the logins for the Social Lead Finder window (private) |
 | `leadfinder/browser-progress.json` | which browser searches this sweep has done, so a rerun continues |

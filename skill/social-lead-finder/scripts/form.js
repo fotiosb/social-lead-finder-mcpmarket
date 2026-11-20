@@ -1,7 +1,9 @@
 // social-lead-finder / form.js
 // The search form shown in the Social Lead Finder window before every browser search.
 // The user picks the platforms (one or several, logged in or not), the keywords, the
-// date window and the pace; the page then follows the logins and the search.
+// date window, the pace, how many posts to find per platform and how many minutes a platform
+// may go without a new post before it stops; the page then follows the logins and the search.
+// It opens with the last search's settings.
 // The server listens on 127.0.0.1 only, and every request needs the run's one-time token.
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -90,7 +92,7 @@ function statusBadge(p) {
 
 // ---------------------------------------------------------------- choose
 function renderChoose() {
-  draft = { choice: Object.fromEntries(S.platforms.map((p) => [p.id, p.choice])), keywords: [...S.selectedKeywords], extra: '', days: S.days, pace: S.pace, groups: (S.groups || []).join('\n'), acceptRisk: false, remember: false, restart: false };
+  draft = { choice: Object.fromEntries(S.platforms.map((p) => [p.id, p.choice])), keywords: [...S.selectedKeywords], extra: '', days: S.days, pace: S.pace, groups: (S.groups || []).join('\n'), acceptRisk: false, restart: false, perPlatform: S.perPlatform, idleMinutes: S.idleMinutes, comments: S.comments !== false };
   app.innerHTML = '<h1>Social Lead Finder</h1><p class="muted">Choose what to search this time' + (S.business ? ' for <b>' + esc(S.business) + '</b>' : '') + '. It only reads: it never posts, likes, follows or messages anyone.</p>'
     + '<div id="error" class="err" hidden></div>'
     + '<section class="card"><h2>Platforms</h2><div class="tools"><button data-q="logged">Logged-in only</button><button data-q="all">All</button><button data-q="none">None</button><button id="refresh">Check logins again</button></div>'
@@ -104,10 +106,15 @@ function renderChoose() {
     + '<section class="card"><h2>Keywords</h2><div class="chips" id="kws">' + S.keywords.map((k, i) => '<label class="chip"><input type="checkbox" data-kw="' + i + '"' + (draft.keywords.includes(k) ? ' checked' : '') + '>' + esc(k) + '</label>').join('') + '</div>'
     + '<p class="sub" style="margin-top:10px">Add more (comma separated):</p><input type="text" id="extra" placeholder="e.g. kitchen fitter recommendation, new kitchen cost"></section>'
     + '<section class="card" id="fbcard"><h2>Facebook groups</h2><p class="sub">One group link per line. Leave empty to search Facebook posts in general.</p><textarea id="groups">' + esc(draft.groups) + '</textarea></section>'
+    + '<section class="card opts"><h2>How many results</h2>'
+    + '<div class="inline"><label>Find <input type="number" id="per" min="1" max="' + S.limits.perPlatformMax + '" value="' + esc(draft.perPlatform) + '"> on-topic posts per platform</label></div>'
+    + '<div class="inline"><label>Stop a platform after <input type="number" id="idle" min="1" max="' + S.limits.idleMax + '" value="' + esc(draft.idleMinutes) + '"> minutes without a new result (up to ' + S.limits.idleMax + ')</label></div>'
+    + '<p class="sub">It keeps searching each platform, keyword after keyword, until it has that many posts. If no new post turns up for that many minutes, that platform stops and the next one starts. Posts that are not about your keywords are dropped and not counted.</p>'
+    + '<label><input type="checkbox" id="comments"' + (draft.comments ? ' checked' : '') + '> Also read the comments of every post found (people asking there are leads too; takes longer)</label></section>'
     + '<section class="card opts"><h2>Options</h2><div class="inline"><label>Posts from the last <input type="number" id="days" min="1" max="365" value="' + esc(draft.days) + '"> days</label></div>'
     + '<div class="inline">Pace: <label><input type="radio" name="pace" value="normal"' + (draft.pace !== 'slow' ? ' checked' : '') + '> normal</label><label><input type="radio" name="pace" value="slow"' + (draft.pace === 'slow' ? ' checked' : '') + '> slow (safer, about twice as long)</label></div>'
     + '<label><input type="checkbox" id="restart"> Repeat searches already done in this sweep</label>'
-    + '<label><input type="checkbox" id="remember"> Save these platforms and keywords as my defaults</label></section>';
+    + '<p class="sub">Your choices are saved when you press Start; next time this form opens with them.</p></section>';
   app.querySelectorAll('.seg input').forEach((r) => r.addEventListener('change', () => { draft.choice[r.name.slice(2)] = r.value; sync(); }));
   app.querySelectorAll('[data-kw]').forEach((c) => c.addEventListener('change', () => { const k = S.keywords[+c.dataset.kw]; draft.keywords = c.checked ? [...new Set([...draft.keywords, k])] : draft.keywords.filter((x) => x !== k); sync(); }));
   app.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => {
@@ -118,10 +125,12 @@ function renderChoose() {
   $('#extra').addEventListener('input', (e) => { draft.extra = e.target.value; sync(); });
   $('#groups').addEventListener('input', (e) => { draft.groups = e.target.value; sync(); });
   $('#days').addEventListener('input', (e) => { draft.days = e.target.value; sync(); });
+  $('#per').addEventListener('input', (e) => { draft.perPlatform = e.target.value; sync(); });
+  $('#idle').addEventListener('input', (e) => { draft.idleMinutes = e.target.value; sync(); });
+  $('#comments').addEventListener('change', (e) => { draft.comments = e.target.checked; sync(); });
   app.querySelectorAll('[name=pace]').forEach((r) => r.addEventListener('change', () => { draft.pace = r.value; sync(); }));
   $('#risk').addEventListener('change', (e) => { draft.acceptRisk = e.target.checked; sync(); });
   $('#restart').addEventListener('change', (e) => { draft.restart = e.target.checked; });
-  $('#remember').addEventListener('change', (e) => { draft.remember = e.target.checked; });
   foot.hidden = false;
   $('#fbtns').innerHTML = '<button id="cancel">Cancel</button> <button class="primary" id="start">Start</button>';
   $('#cancel').addEventListener('click', () => api('/action', { type: 'cancel' }));
@@ -130,11 +139,16 @@ function renderChoose() {
 }
 function allKeywords() { return [...new Set([...draft.keywords, ...draft.extra.split(',').map((s) => s.trim()).filter(Boolean)])]; }
 function picked() { return S.platforms.filter((p) => draft.choice[p.id] === 'search'); }
-function minutes(searches, platforms) {
+// the same sum as estimateMinutes in collect-browser.js: about 5 new posts per round of scrolling
+function minutes(searches, platforms, target) {
   const pace = S.paces[draft.pace] || S.paces.normal; const avg = ([a, b]) => (a + b) / 2;
-  const per = avg(pace.load) + S.scrolls * (avg(pace.scroll) + pace.readChance * avg(pace.read)) + avg(pace.between);
-  return Math.max(1, Math.round((searches * per + platforms * (avg(pace.platform) + avg(pace.load))) / 60));
+  const batch = S.scrolls * (avg(pace.scroll) + pace.readChance * avg(pace.read)) + 1;
+  const batches = Math.max(searches, target ? platforms * Math.ceil(target / 5) : searches);
+  const perPost = avg(pace.load) + 3 * (avg(pace.scroll) + pace.readChance * avg(pace.read)) + avg(pace.between) / 3 + 1;
+  const posts = draft.comments ? platforms * (target || 10) : 0;
+  return Math.max(1, Math.round((batches * batch + searches * (avg(pace.load) + avg(pace.between)) + posts * perPost + platforms * (avg(pace.platform) + avg(pace.load))) / 60));
 }
+const intIn = (v, lo, hi) => { const n = Number(v); return Number.isInteger(n) && n >= lo && n <= hi; };
 function sync() {
   const ps = picked(); const kws = allKeywords();
   const groups = draft.groups.split('\n').map((s) => s.trim()).filter(Boolean);
@@ -150,12 +164,15 @@ function sync() {
   else if (!ps.length) why = 'Choose at least one platform to search.';
   else if (!kws.length) why = 'Choose at least one keyword.';
   else if (risky.length && !draft.acceptRisk) why = 'Tick the account-risk box to include ' + risky.map((p) => p.name).join(', ') + '.';
+  else if (!intIn(draft.perPlatform, 1, S.limits.perPlatformMax)) why = 'Posts per platform: a whole number from 1 to ' + S.limits.perPlatformMax + '.';
+  else if (!intIn(draft.idleMinutes, 1, S.limits.idleMax)) why = 'Minutes without a new result: a whole number from 1 to ' + S.limits.idleMax + '.';
   $('#start').disabled = !!why;
-  $('#sum').innerHTML = why ? esc(why) : (login.length ? 'Log in first: <b>' + esc(login.join(', ')) + '</b>. Then ' : '') + 'search ' + esc(ps.map((p) => p.name).join(', ')) + ': ' + searches + ' search' + (searches === 1 ? '' : 'es') + ', about ' + minutes(searches, ps.length) + ' min, with the window minimized.' + (web.length ? ' Web search from now on: ' + esc(web.join(', ')) + '.' : '');
+  const per = Number(draft.perPlatform);
+  $('#sum').innerHTML = why ? esc(why) : (login.length ? 'Log in first: <b>' + esc(login.join(', ')) + '</b>. Then ' : '') + 'search ' + esc(ps.map((p) => p.name).join(', ')) + ' for ' + per + ' post' + (per === 1 ? '' : 's') + ' each: about ' + minutes(searches, ps.length, per) + ' min, longer if results are sparse (a platform stops after ' + Number(draft.idleMinutes) + ' min without a new one). The window is minimized.' + (web.length ? ' Web search from now on: ' + esc(web.join(', ')) + '.' : '');
 }
 async function start() {
   $('#start').disabled = true;
-  const r = await api('/submit', { choice: draft.choice, keywords: allKeywords(), days: Number(draft.days), pace: draft.pace, groups: draft.groups.split('\n').map((s) => s.trim()).filter(Boolean), acceptRisk: draft.acceptRisk, remember: draft.remember, restart: draft.restart }).catch(() => ({ error: 'The Social Lead Finder script is not answering.' }));
+  const r = await api('/submit', { choice: draft.choice, keywords: allKeywords(), days: Number(draft.days), pace: draft.pace, groups: draft.groups.split('\n').map((s) => s.trim()).filter(Boolean), acceptRisk: draft.acceptRisk, restart: draft.restart, perPlatform: Number(draft.perPlatform), idleMinutes: Number(draft.idleMinutes), comments: draft.comments }).catch(() => ({ error: 'The Social Lead Finder script is not answering.' }));
   if (r.error) { const e = $('#error'); e.textContent = r.error; e.hidden = false; window.scrollTo(0, 0); sync(); }
 }
 function updateChoose() {
@@ -172,19 +189,27 @@ function renderRun() {
   }
   let h = '';
   if (S.phase === 'login') {
-    h = '<h1>Log in yourself</h1><p class="muted">The login pages opened in new tabs of this window. Log in on each one; this page notices by itself and then starts the search. This tool never sees your password.</p><section class="card">'
+    h = '<h1>Log in yourself</h1><p class="muted">The login pages opened in new tabs of this window. Log in on each one; this page notices by itself and then starts the search. This tool never sees your password.' + '</p><section class="card">'
       + Object.entries(S.login).map(([id, st]) => { const p = S.platforms.find((x) => x.id === id);
         return '<div class="row"><div><span class="name">' + esc(p.name) + '</span>' + (st === 'done' ? '<span class="badge b-ok">logged in</span>' : st === 'skipped' ? '<span class="badge b-wait">skipped</span>' : '<span class="badge b-no">waiting for you</span>') + '</div><div>'
           + (st === 'waiting' ? '<button data-a="reopen" data-p="' + id + '">Show login page</button> <button data-a="skip" data-p="' + id + '">Skip ' + esc(p.name) + '</button>' : '') + '</div></div>'; }).join('') + '</section>';
   } else if (S.phase === 'search' || S.phase === 'wall') {
-    const g = S.progress || {}; const pct = g.total ? Math.round(100 * (g.index || 0) / g.total) : 0;
+    const g = S.progress || {}; const target = g.target || 1;
+    const said = { waiting: 'waiting', searching: 'searching…', target: 'done: reached the number wanted', idle: 'stopped: no new post for ' + g.idleMinutes + ' min', end: 'done: no more results for these keywords', stopped: 'stopped', skipped: 'skipped', comments: 'reading comments…' };
     h = '<h1>Searching…</h1><p class="muted">The window is minimized and browses slowly, like a person. You can keep working; restore it any time to see this page.</p>'
       + (S.wall ? '<div class="warn"><b>' + esc(S.wall.name) + '</b> ' + (S.wall.kind === 'login' ? 'wants you to log in' : 'is showing a security check') + '. Please do it yourself in the ' + esc(S.wall.name) + ' tab of this window; the search continues by itself. <button data-a="skip" data-p="' + esc(S.wall.platform) + '">Skip ' + esc(S.wall.name) + '</button></div>' : '')
-      + '<section class="card"><div class="bar"><i style="width:' + pct + '%"></i></div><p>' + (g.index || 0) + ' of ' + (g.total || 0) + ' searches done' + (g.current ? ' · now: ' + esc(g.current) : '') + '</p>'
-      + '<p class="muted">' + Object.entries(g.posts || {}).map(([id, n]) => esc((S.platforms.find((x) => x.id === id) || {}).name || id) + ': ' + n + ' posts').join(' · ') + '</p></section>'
+      + '<section class="card">' + (g.current ? '<p>Now: ' + esc(g.current) + '</p>' : '')
+      + Object.entries(g.platforms || {}).map(([id, st]) => { const name = (S.platforms.find((x) => x.id === id) || {}).name || id;
+        return '<div style="margin:12px 0"><div class="inline" style="justify-content:space-between"><span class="name">' + esc(name) + '</span><span class="muted">' + st.found + ' of ' + target + ' posts · ' + esc(said[st.status] || st.status) + '</span></div>'
+          + '<div class="bar"><i style="width:' + Math.min(100, Math.round(100 * st.found / target)) + '%"></i></div>'
+          + (st.offTopic ? '<p class="sub">' + st.offTopic + ' off-topic post' + (st.offTopic === 1 ? '' : 's') + ' dropped</p>' : '')
+          + (st.commentsTodo ? '<p class="sub">Comments read on ' + st.commentsRead + ' of ' + st.commentsTodo + ' posts · ' + st.leads + ' potential lead' + (st.leads === 1 ? '' : 's') + '</p>' : '') + '</div>'; }).join('')
+      + '<p class="sub">Each platform stops at ' + target + ' posts, or after ' + g.idleMinutes + ' minutes without a new one.</p></section>'
       + (S.skipped?.length ? '<p class="muted">Skipped this time: ' + esc(S.skipped.map((id) => (S.platforms.find((x) => x.id === id) || {}).name || id).join(', ')) + '</p>' : '');
   } else if (S.phase === 'done') {
-    h = '<h1>Done</h1><section class="card"><p>' + esc(S.message || '') + '</p></section><p class="muted">You can close this window. Your AI agent ranks the results next.</p>';
+    h = '<h1>Done</h1><section class="card"><p>' + esc(S.message || '') + '</p>' + (S.lines || []).map((l) => '<p class="muted">' + esc(l) + '</p>').join('') + '</section>'
+      + '<p class="muted">' + (S.review === 'agent' ? 'Your AI agent now checks that every post and lead is really about your business. Then the <b>Search results</b> and <b>Leads in comments</b> pages open here, in new tabs.'
+        : 'The <b>Search results</b> and <b>Leads in comments</b> pages are open in new tabs of this window.') + ' Tick the ones you want to answer there, and choose how the replies get written. This tab stays open; you can close the window when you are done.</p>';
   } else {
     h = '<h1>' + (S.phase === 'cancelled' ? 'Stopped' : 'Finished') + '</h1><section class="card"><p>' + esc(S.message || '') + '</p></section><p class="muted">You can close this window.</p>';
   }
@@ -200,6 +225,7 @@ async function poll() {
   const v = viewOf(S);
   if (v !== view) { view = v; foot.hidden = true; $('#fbtns').innerHTML = ''; v === 'choose' ? renderChoose() : renderRun(); }
   else if (v === 'choose') updateChoose(); else renderRun();
+  if (S.phase === 'done' || S.phase === 'cancelled') return; // the final page stays as it is after the script ends
   setTimeout(poll, 1200);
 }
 poll();

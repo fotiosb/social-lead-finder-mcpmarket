@@ -4,20 +4,22 @@
 //   node review.js --serve [--port 4477]              same page on http://localhost, saving
 //                                                      "Mark posted"/"Skip" straight to the queue
 //   node review.js list [--top 20] [--platform reddit] [--status new] [--fresh] [--json]
-//   node review.js set <id...> --status posted|skipped|new|drafted [--note "..."]
+//   node review.js set <id...> --status posted|skipped|new|drafted|off-topic [--note "..."]
+//                                     (off-topic: not about the business; hidden everywhere and never re-added)
 //   node review.js set --import leadfinder-status.json   (statuses exported from the static page)
 // Local only: the server listens on 127.0.0.1 and nothing is ever posted anywhere.
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { normaliseUrl, offTopicKey } from './rank.js';
 
 const isMain = () => !!process.argv[1] && path.resolve(fileURLToPath(import.meta.url)).toLowerCase() === path.resolve(process.argv[1]).toLowerCase();
 const DIR = path.resolve('leadfinder');
 const QUEUE = path.join(DIR, 'questions.json');
 const readJson = (f, fb) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fb; } };
 const writeJson = (f, v) => fs.writeFileSync(f, JSON.stringify(v, null, 2) + '\n');
-export const STATUSES = ['new', 'drafted', 'posted', 'skipped'];
+export const STATUSES = ['new', 'drafted', 'posted', 'skipped', 'off-topic'];
 export const LABELS = { facebook: 'Facebook', quora: 'Quora', reddit: 'Reddit', linkedin: 'LinkedIn', x: 'X', instagram: 'Instagram', tiktok: 'TikTok' };
 const platformName = (p) => ({ fb: 'facebook', twitter: 'x', ig: 'instagram' }[String(p).toLowerCase()] || String(p).toLowerCase());
 
@@ -126,6 +128,182 @@ $('exp').onclick=()=>{const out={exported:new Date().toISOString(),statuses:{}};
 `;
 }
 
+// ------------------------------------------------------- search results ----
+const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const httpUrl = (u) => (typeof u === 'string' && /^https?:\/\/[^\s"'<>]+$/i.test(u) ? u : null);
+
+/**
+ * The page of one search's results, before ranking: every post found, grouped by platform, each
+ * with a link that opens the post. `found` is {platform: [items]}; `meta` {generated, lines, title}.
+ * Static HTML; every scraped value is escaped and only http(s) links become links.
+ */
+export function resultsHtml(found, meta = {}) {
+  const groups = Object.entries(found).filter(([, items]) => items?.length);
+  const total = groups.reduce((n, [, items]) => n + items.length, 0);
+  const when = (s) => { if (!s) return ''; const t = Date.parse(typeof s === 'number' ? new Date(s < 1e12 ? s * 1000 : s).toISOString() : s); return Number.isNaN(t) ? String(s).slice(0, 30) : new Date(t).toISOString().slice(0, 10); };
+  const card = (p, it) => {
+    const url = httpUrl(it.url);
+    const text = String(it.text || '').replace(/\s+/g, ' ').trim() || '(no text)';
+    const short = text.length > 320 ? `${text.slice(0, 320)}…` : text;
+    const replies = typeof it.comments === 'number' ? `${it.comments} ${p === 'quora' ? (it.comments === 1 ? 'answer' : 'answers') : (it.comments === 1 ? 'reply' : 'replies')}` : '';
+    const bits = [replies, typeof it.views === 'number' ? `${it.views.toLocaleString('en')} views` : '', when(it.postedAt), it.author ? `by ${it.author}` : '', it.group || '', it.foundVia ? `keyword: ${it.foundVia}` : '']
+      .filter(Boolean).map((b) => `<span>${escHtml(b)}</span>`).join('');
+    return `<li class="item" data-p="${escHtml(p)}" data-t="${escHtml(text.toLowerCase())}">${url ? `<a href="${escHtml(url)}" target="_blank" rel="noopener noreferrer">${escHtml(short)}</a>` : `<span>${escHtml(short)}</span>`}`
+      + `<div class="meta">${bits}${url ? `<span class="host">${escHtml(new URL(url).hostname.replace(/^www\./, ''))}</span>` : ''}</div></li>`;
+  };
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Search Results</title>
+<style>
+:root{--bg:#f6f5f2;--card:#fff;--ink:#1d1d1b;--muted:#6b6a65;--line:#e3e1db;--accent:#2f5d8a;--chip:#eeece6}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#20201e;--ink:#ecebe6;--muted:#a3a29b;--line:#34332f;--accent:#7fb0e0;--chip:#2b2a27}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:860px;margin:0 auto;padding:20px 16px 60px}h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:26px 0 8px}
+.sub{color:var(--muted);font-size:13px;margin:0 0 4px}.lines{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:14px 0}
+.lines p{margin:2px 0;font-size:14px}.bar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:5px 9px}input{flex:1;min-width:180px}
+ul{list-style:none;margin:0;padding:0}.item{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:0 0 8px}
+.item a{color:var(--accent);text-decoration:none;font-weight:500}.item a:hover{text-decoration:underline}
+.meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;color:var(--muted);margin-top:4px}.host{margin-left:auto}
+.empty{color:var(--muted);padding:30px 0;text-align:center}[hidden]{display:none!important}
+</style></head><body><div class="wrap">
+<h1>${escHtml(meta.title || 'Search results')}</h1>
+<p class="sub">${escHtml(String(meta.generated || new Date().toISOString()).replace('T', ' ').slice(0, 16))} UTC · ${total} post${total === 1 ? '' : 's'} found, off-topic ones already dropped. Click a post to open it in a new tab. Nothing is posted automatically.</p>
+<p class="sub">These are the raw finds, before ranking. Your AI agent ranks them next and drafts replies for the best ones.</p>
+${meta.lines?.length ? `<div class="lines">${meta.lines.map((l) => `<p>${escHtml(l)}</p>`).join('')}</div>` : ''}
+${total ? `<div class="bar"><input id="q" type="search" placeholder="Filter by words…" aria-label="Filter by words"><select id="p" aria-label="Platform"><option value="">All platforms</option>${groups.map(([p]) => `<option value="${escHtml(p)}">${escHtml(LABELS[p] || p)}</option>`).join('')}</select></div>` : ''}
+${groups.map(([p, items]) => `<section data-p="${escHtml(p)}"><h2>${escHtml(LABELS[p] || p)} · ${items.length}</h2><ul>${items.map((it) => card(p, it)).join('')}</ul></section>`).join('\n')}
+<p class="empty" id="none"${total ? ' hidden' : ''}>${total ? 'No post matches the filter.' : 'Nothing was found this time.'}</p>
+</div><script>
+const q=document.getElementById('q'),p=document.getElementById('p');
+function f(){if(!q)return;const w=q.value.trim().toLowerCase(),pl=p.value;let n=0;
+for(const li of document.querySelectorAll('.item')){const ok=(!pl||li.dataset.p===pl)&&(!w||li.dataset.t.includes(w));li.hidden=!ok;n+=ok}
+for(const s of document.querySelectorAll('section')){s.hidden=![...s.querySelectorAll('.item')].some((li)=>!li.hidden)}
+document.getElementById('none').hidden=n>0}
+if(q){q.addEventListener('input',f);p.addEventListener('change',f)}
+</script></body></html>
+`;
+}
+
+// ------------------------------------------------------------ a search run ----
+// leadfinder/last-run.json: what the last search found, with short ids the AI agent uses to drop
+// off-topic items (p1.. posts, c1.. comment leads) before the pages are shown.
+const here = () => path.resolve('leadfinder'); // resolved when used, from the folder the script runs in
+export const RUN_FILE = () => path.join(here(), 'last-run.json');
+export const OFF_TOPIC_FILE = () => path.join(here(), 'off-topic.json');
+const clip = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined && o[k] !== null && o[k] !== '').map((k) => [k, o[k]]));
+
+/** Builds the run record from the search loop's result ({found, leads, lines}). */
+export function makeRun({ found = {}, leads = [], lines = [], commentsRead = 0 } = {}, { review = 'none', title = 'Search results' } = {}) {
+  const posts = []; const idOf = new Map();
+  for (const [platform, items] of Object.entries(found)) {
+    for (const it of items || []) {
+      const id = `p${posts.length + 1}`;
+      idOf.set(it.url, id);
+      posts.push({ id, platform, ...pick(it, ['url', 'text', 'comments', 'views', 'postedAt', 'author', 'group', 'foundVia']) });
+    }
+  }
+  const outLeads = leads.map((l, i) => ({ id: `c${i + 1}`, postId: idOf.get(l.post.url) || null, platform: l.platform,
+    ...pick(l.comment, ['url', 'text', 'author', 'postedAt', 'comments', 'score', 'reasons']) })).filter((l) => l.postId);
+  return { at: new Date().toISOString(), title, review, reviewed: review !== 'agent', lines, commentsRead, posts, leads: outLeads, dropped: { posts: [], leads: [] } };
+}
+
+export const saveRun = (run) => { fs.mkdirSync(here(), { recursive: true }); writeJson(RUN_FILE(), run); return run; };
+export const loadRun = () => readJson(RUN_FILE(), null);
+
+/**
+ * Drops the posts and leads the agent judged off-topic (ids like p3, c7; a dropped post takes its
+ * leads with it), and remembers them in off-topic.json so rank.js never brings them back.
+ */
+export function dropFromRun(run, ids) {
+  const want = new Set(ids.map((x) => String(x).trim()).filter(Boolean));
+  const unknown = [...want].filter((id) => !run.posts.some((p) => p.id === id) && !run.leads.some((l) => l.id === id));
+  if (unknown.length) throw new Error(`Unknown id(s): ${unknown.join(', ')} (see report --list)`);
+  const postsOut = run.posts.filter((p) => want.has(p.id));
+  const leadsOut = run.leads.filter((l) => want.has(l.id) || postsOut.some((p) => p.id === l.postId));
+  const off = readJson(OFF_TOPIC_FILE(), { posts: [], comments: [] });
+  const urlOf = (id) => run.posts.find((p) => p.id === id)?.url;
+  off.posts = [...new Set([...(off.posts || []), ...postsOut.map((p) => normaliseUrl(p.url)).filter(Boolean)])];
+  off.comments = [...new Set([...(off.comments || []), ...leadsOut.filter((l) => !postsOut.some((p) => p.id === l.postId)).map((l) => offTopicKey(urlOf(l.postId), l.text))])];
+  writeJson(OFF_TOPIC_FILE(), off);
+  return { ...run, posts: run.posts.filter((p) => !want.has(p.id)), leads: run.leads.filter((l) => !leadsOut.includes(l)),
+    dropped: { posts: [...run.dropped.posts, ...postsOut.map((p) => p.id)], leads: [...run.dropped.leads, ...leadsOut.map((l) => l.id)] } };
+}
+
+/** The run as text for the AI agent: every post and comment lead with its id, text and link. */
+export function runListing(run, log = console.log) {
+  const byP = {};
+  for (const p of run.posts) (byP[p.platform] ||= []).push(p);
+  log(`RESULTS (${run.posts.length} posts):`);
+  for (const [platform, posts] of Object.entries(byP)) {
+    log(`${LABELS[platform] || platform}:`);
+    for (const p of posts) log(`  ${p.id} [${typeof p.comments === 'number' ? `${p.comments} repl${p.comments === 1 ? 'y' : 'ies'}` : '? replies'}] ${clip(p.text, 140)} ${httpUrl(p.url) || ''}`.trimEnd());
+  }
+  log(`LEADS IN COMMENTS (${run.leads.length}):`);
+  for (const l of run.leads) {
+    const p = run.posts.find((x) => x.id === l.postId);
+    log(`  ${l.id} on ${l.postId} [${LABELS[l.platform] || l.platform}, score ${l.score}] ${l.author ? `${l.author}: ` : ''}${clip(l.text, 160)}${p ? `  (post: ${clip(p.text, 60)})` : ''}`);
+  }
+}
+
+/** The "Leads in comments" page: one foldable section per post that has potential leads. */
+export function leadsHtml(run) {
+  const byPost = new Map();
+  for (const l of run.leads) { if (!byPost.has(l.postId)) byPost.set(l.postId, []); byPost.get(l.postId).push(l); }
+  const posts = [...byPost.keys()].map((id) => run.posts.find((p) => p.id === id)).filter(Boolean);
+  const plats = [...new Set(posts.map((p) => p.platform))];
+  const section = (p) => {
+    const ls = byPost.get(p.id);
+    const url = httpUrl(p.url);
+    return `<details class="post" data-p="${escHtml(p.platform)}"><summary><span class="plat">${escHtml(LABELS[p.platform] || p.platform)}</span> <b>${ls.length}</b> potential lead${ls.length === 1 ? '' : 's'} · ${escHtml(clip(p.text, 160) || '(post)')}</summary>`
+      + `<div class="in"><p class="open">${url ? `<a href="${escHtml(url)}" target="_blank" rel="noopener noreferrer">Open the post</a> to reply under these comments.` : ''}</p><ul>`
+      + ls.map((l) => `<li><div class="who">${escHtml(l.author || 'someone')}${typeof l.comments === 'number' && l.comments ? ` · ${l.comments} repl${l.comments === 1 ? 'y' : 'ies'}` : ''}${l.postedAt ? ` · ${escHtml(String(l.postedAt).slice(0, 10))}` : ''}</div>`
+        + `<div class="txt">${escHtml(clip(l.text, 1200))}</div><div class="why">${(l.reasons || []).map((r) => `<span>${escHtml(r)}</span>`).join('')}</div></li>`).join('')
+      + '</ul></div></details>';
+  };
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Leads in Comments</title>
+<style>
+:root{--bg:#f6f5f2;--card:#fff;--ink:#1d1d1b;--muted:#6b6a65;--line:#e3e1db;--accent:#2f5d8a;--chip:#eeece6}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#20201e;--ink:#ecebe6;--muted:#a3a29b;--line:#34332f;--accent:#7fb0e0;--chip:#2b2a27}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:860px;margin:0 auto;padding:20px 16px 60px}h1{font-size:22px;margin:0 0 4px}.sub{color:var(--muted);font-size:13px;margin:0 0 4px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}button,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:5px 10px;cursor:pointer}
+.post{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:0 0 8px}.post summary{cursor:pointer;padding:10px 14px;list-style-position:outside}
+.post[open] summary{border-bottom:1px solid var(--line)}.plat{display:inline-block;font-size:12px;font-weight:600;background:var(--chip);border-radius:99px;padding:0 8px;margin-right:4px}
+.in{padding:4px 14px 10px}.open{font-size:13px;margin:6px 0}.open a{color:var(--accent)}ul{list-style:none;margin:0;padding:0}
+li{border-top:1px dashed var(--line);padding:8px 0}li:first-child{border-top:0}.who{font-size:13px;font-weight:600}.txt{white-space:pre-wrap;margin:2px 0 4px}
+.why{display:flex;flex-wrap:wrap;gap:4px}.why span{font-size:11px;background:var(--chip);border-radius:4px;padding:0 6px;color:var(--muted)}
+.empty{color:var(--muted);padding:30px 0;text-align:center}[hidden]{display:none!important}
+</style></head><body><div class="wrap">
+<h1>Leads in comments</h1>
+<p class="sub">${escHtml(String(run.at || '').replace('T', ' ').slice(0, 16))} UTC · ${run.leads.length} potential lead${run.leads.length === 1 ? '' : 's'} in the comments of ${posts.length} post${posts.length === 1 ? '' : 's'} (comments read on ${run.commentsRead || 0}). People in the comments asking for what you offer. Open a post to reply yourself; nothing is posted automatically.</p>
+${posts.length ? `<div class="bar"><button id="all">Open all</button><button id="none">Close all</button><select id="p" aria-label="Platform"><option value="">All platforms</option>${plats.map((p) => `<option value="${escHtml(p)}">${escHtml(LABELS[p] || p)}</option>`).join('')}</select></div>` : ''}
+${posts.map(section).join('\n')}
+<p class="empty"${posts.length ? ' hidden' : ''}>No potential leads in the comments this time.</p>
+</div><script>
+const ds=()=>document.querySelectorAll('details.post');
+const a=document.getElementById('all');if(a){a.onclick=()=>ds().forEach((d)=>{if(!d.hidden)d.open=true});document.getElementById('none').onclick=()=>ds().forEach((d)=>d.open=false);
+document.getElementById('p').onchange=(e)=>ds().forEach((d)=>{d.hidden=!!e.target.value&&d.dataset.p!==e.target.value})}
+</script></body></html>
+`;
+}
+
+/** Writes results.html and leads.html for the run; returns both paths. */
+export function writeReports(run) {
+  const DIR = here();
+  fs.mkdirSync(DIR, { recursive: true });
+  const found = {};
+  for (const p of run.posts) (found[p.platform] ||= []).push(p);
+  const results = path.join(DIR, 'results.html');
+  const leads = path.join(DIR, 'leads.html');
+  fs.writeFileSync(results, resultsHtml(found, { generated: run.at, lines: run.lines, title: run.title }));
+  fs.writeFileSync(leads, leadsHtml(run));
+  return { results, leads };
+}
+
 /** Applies {id: {status, note, finalText, at}} to the queue. Validates everything before changing anything. */
 export function applyStatuses(queue, updates) {
   for (const u of Object.values(updates)) if (u?.status && !STATUSES.includes(u.status)) throw new Error(`Bad status ${u.status}`);
@@ -152,6 +330,7 @@ function selectItems(q, cfg, opts) {
   const minScore = Number(opts['min-score'] ?? cfg.minScore ?? 4);
   const since = opts.fresh && q.sweep?.startedAt;
   return q.items.filter((i) => (opts.all || (i.score >= minScore && !i.excluded)) && (!since || (i.firstSeen || '') >= since)
+    && (i.status !== 'off-topic' || opts.status === 'off-topic')
     && (!opts.platform || i.platform === platformName(opts.platform)) && (!opts.status || i.status === opts.status));
 }
 
