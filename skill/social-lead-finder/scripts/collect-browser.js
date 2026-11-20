@@ -59,7 +59,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startForm } from './form.js';
 import { sourcesFor, BROWSER_RISKY, BROWSER_DEFAULT, pickPosts, platformName, PLATFORMS, applyInitOptions } from './setup.js';
-import { onTopic, tidyCounts, topicTerms, scoreItem, parseWhen } from './rank.js';
+import { onTopic, tidyCounts, topicTerms, scoreItem, parseWhen, keywordHits } from './rank.js';
 import { makeRun, saveRun, loadRun, dropFromRun, runListing, writeReports } from './review.js';
 import { startDesk, deskItems, loadDesk, saveDesk, deskItem, mergeDrafts, findReplyBox, isDeskUrl, deskView, draftsNeededFile, ONE_LINE } from './desk.js';
 import { loadSettings, llamaStatus, pullModel, draftWithLlama, systemPrompt, cleanReply, flagReply, ANGLES, PLATFORM_NOTES } from './draft.js';
@@ -124,6 +124,37 @@ function evalIn(page, fn, arg, ms = 20000) {
 
 // A flick of the wheel is a few small jumps. (Smooth scrolling waits for screen frames,
 // and a minimized window draws none, so it would never finish.)
+// Where a post keeps its comments closed until asked: TikTok's video page shows them only after its
+// comment button is pressed, in a side panel that scrolls on its own (scrolling the page itself
+// moves on to the next video).
+const COMMENT_PANEL = { tiktok: { open: '[data-e2e="comment-icon"]', item: '[data-e2e="comment-level-1"]' } };
+
+/** Opens the comments of the post on this page, where they start closed (read-only: it only shows them). */
+async function openComments(page, p) {
+  const spec = COMMENT_PANEL[p];
+  if (!spec || await page.$(spec.item)) return;
+  const btn = await page.$(spec.open);
+  if (!btn) return;
+  await btn.click().catch(() => evalIn(page, (sel) => document.querySelector(sel)?.click(), spec.open));
+  await page.waitForSelector(spec.item, { timeout: 8000 }).catch(() => {});
+}
+
+/** Scrolls through a post's comments like a person: inside the comment panel where there is one. */
+async function scrollComments(page, p, times, pace) {
+  const spec = COMMENT_PANEL[p];
+  if (!spec) return humanScroll(page, times, pace);
+  for (let i = 0; i < times; i++) {
+    await evalIn(page, ({ sel, dy }) => {
+      const all = document.querySelectorAll(sel);
+      let el = all[all.length - 1]?.parentElement;
+      while (el && !(el.scrollHeight > el.clientHeight + 20 && /(auto|scroll)/.test(getComputedStyle(el).overflowY))) el = el.parentElement;
+      if (el) el.scrollBy(0, dy);
+    }, { sel: spec.item, dy: Math.round(400 + Math.random() * 500) }).catch(() => {});
+    await wait(pace.scroll);
+    if (Math.random() < pace.readChance) await wait(pace.read);
+  }
+}
+
 async function humanScroll(page, times, pace) {
   for (let i = 0; i < times; i++) {
     const steps = 3 + Math.floor(Math.random() * 3);
@@ -514,6 +545,7 @@ export function tweetsFromJson(json) {
 }
 
 const CAPTURE = {
+  facebook: [/\/api\/graphql\/?(\?|$)/, (j) => facebookFromJson(j)],
   tiktok: [/\/api\/search\/(item|general)\/full\//, tiktokFromJson],
   x: [/\/graphql\/[^/]+\/SearchTimeline/, tweetsFromJson],
   instagram: [/\/api\/v1\/(tags\/|fbsearch\/|feed\/tag)|\/graphql\/query|\/api\/graphql/, instagramFromJson],
@@ -530,13 +562,20 @@ const CAPTURE_COMMENTS = {
 };
 
 /** Collects matching JSON responses while the page loads and scrolls. */
+/** A response body as JSON: one object, or (Facebook) one per line, maybe after "for (;;);". */
+export function jsonOf(text) {
+  const t = String(text).replace(/^for \(;;\);/, '');
+  try { return JSON.parse(t); } catch { /* several, one per line */ }
+  return t.split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+}
+
 function capture(page, spec) {
   const items = [];
   if (!spec) return { items, stop: () => {} };
   const [re, parse] = spec;
   const onResponse = async (r) => {
     if (!re.test(r.url())) return;
-    try { items.push(...parse(await r.json())); } catch { /* not JSON, or not ours */ }
+    try { items.push(...parse(jsonOf(await r.text()))); } catch { /* not JSON, or not ours */ }
   };
   page.on('response', onResponse);
   return { items, stop: () => page.off('response', onResponse) };
@@ -721,6 +760,65 @@ export function extractTikTokComments() {
   }
   return out;
 }
+
+/**
+ * Facebook posts from Facebook's own page data (the JSON in the search page and in the results it
+ * loads while scrolling). Its search results have no post link in the page itself until the
+ * mouse is over the time, but the data has each post's id, link, text, date and author.
+ */
+export function facebookFromJson(json) {
+  const stories = new Map();
+  const story = (id) => { if (!stories.has(id)) stories.set(id, { id, texts: [] }); return stories.get(id); };
+  const idOf = (o) => {
+    if (typeof o.post_id === 'string' && /^\d+$/.test(o.post_id)) return o.post_id;
+    return null;
+  };
+  const gather = (o, s, depth) => {
+    if (!o || typeof o !== 'object' || depth > 30) return;
+    if (Array.isArray(o)) { for (const v of o) gather(v, s, depth + 1); return; }
+    for (const [k, v] of Object.entries(o)) {
+      if (typeof v === 'string') {
+        if (/^https:\/\/www\.facebook\.com\//.test(v) && v.includes(s.id) && /\/(posts|permalink)\/|story_fbid=/.test(v)) {
+          if (!s.url || (/\/posts\//.test(v) && !/\/posts\//.test(s.url))) s.url = v.split('?')[0];
+        }
+      } else if (v && typeof v === 'object') {
+        if (k === 'message' && typeof v.text === 'string' && v.text.trim()) s.texts.push({ depth, text: v.text.trim() });
+        if (k === 'actors' && Array.isArray(v) && v[0]?.name && (s.authorDepth ?? 99) > depth) { s.author = v[0].name; s.authorDepth = depth; }
+        if ((k === 'to' || k === 'target_group' || k === 'group') && v.__typename === 'Group' && v.name && !s.group) s.group = v.name;
+        if (k === 'comments' && typeof v.total_count === 'number') s.comments = Math.max(s.comments ?? 0, v.total_count);
+        gather(v, s, depth + 1);
+      } else if (k === 'creation_time' && typeof v === 'number' && !s.time) s.time = v;
+      else if (k === 'total_comment_count' && typeof v === 'number') s.comments = Math.max(s.comments ?? 0, v);
+    }
+  };
+  const visit = (o, depth) => {
+    if (!o || typeof o !== 'object' || depth > 80) return;
+    if (Array.isArray(o)) { for (const v of o) visit(v, depth + 1); return; }
+    const id = idOf(o);
+    if (id) gather(o, story(id), 0);
+    for (const v of Object.values(o)) visit(v, depth + 1);
+  };
+  visit(json, 0);
+  const out = [];
+  for (const s of stories.values()) {
+    if (!s.url || !s.texts.length) continue;
+    // the post's own text is the shallowest message; deeper ones are comments shown under it
+    const top = Math.min(...s.texts.map((t) => t.depth));
+    const text = s.texts.filter((t) => t.depth === top).sort((a, b) => b.text.length - a.text.length)[0].text;
+    const gm = s.url.match(/\/groups\/([^/]+)\//);
+    out.push({ platform: 'facebook', url: s.url.replace(/\/permalink\//, '/posts/'), text: text.slice(0, 3000), author: s.author || null,
+      group: s.group || (gm ? gm[1] : null), comments: s.comments ?? null, postedAt: s.time ? new Date(s.time * 1000).toISOString() : null });
+  }
+  return out;
+}
+
+/** In the page: Facebook's page data (the JSON scripts that hold posts), for facebookFromJson. */
+export function facebookPageData() {
+  return [...document.querySelectorAll('script[type="application/json"]')].map((s) => s.textContent || '').filter((t) => t.includes('"post_id"') || t.includes('"creation_time"'));
+}
+
+// Page data read in the page and turned into posts here
+const PAGE_DATA = { facebook: [facebookPageData, (texts) => facebookFromJson(texts.map((t) => jsonOf(t)))] };
 
 const EXTRACT = { quora: extractQuora, facebook: extractFacebook, reddit: extractReddit, x: extractX, linkedin: extractLinkedIn, tiktok: extractTikTok, instagram: extractInstagram };
 
@@ -956,10 +1054,14 @@ async function searchOne({ browser, page, j, days, scrolls, pace, opts, ui, plat
       if (ui?.stopped?.() || ui?.skipped?.(j.p)) return ui?.stopped?.() ? 'stopped' : 'skip';
       await humanScroll(page, scrolls, pace);
       const dom = await evalIn(page, EXTRACT[j.p]).catch(() => []);
+      const data = PAGE_DATA[j.p] ? PAGE_DATA[j.p][1](await evalIn(page, PAGE_DATA[j.p][0]).catch(() => [])) : [];
       let added = 0;
-      for (const raw of mergeItems([...cap.items, ...dom])) {
+      for (const raw of mergeItems([...cap.items, ...data, ...dom])) {
         if (plat.found.size >= plat.target) break; // exactly the number wanted, no more
         if (plat.found.has(raw.url) || plat.off.has(raw.url)) continue;
+        // older than the date window: not counted (Facebook's search has no date filter)
+        const when = Date.parse(parseWhen(raw.postedAt) || '');
+        if (when && Date.now() - when > days * 86400000) { plat.off.add(raw.url); j.result.old = (j.result.old || 0) + 1; continue; }
         const it = tidyCounts({ ...raw, foundVia: j.kw, ...(j.group ? { groupUrl: j.group } : {}) });
         if (!onTopic(it, terms)) { plat.off.add(raw.url); j.result.off++; continue; }
         plat.found.set(raw.url, it); added++;
@@ -986,10 +1088,26 @@ async function searchOne({ browser, page, j, days, scrolls, pace, opts, ui, plat
  * The comments of one post that could be leads: scored like ranking does (rank.js scoreItem, the
  * post as context), so the post author's own replies, businesses and plain chatter drop out.
  */
+// A comment is a lead only when the commenter asks for something themselves: a recommendation, a
+// price, where to get it. Rhetorical questions and advice (most Quora answers) are not leads.
+export const ASKS = /\b(?:can|could) (?:any|some)one\b|\bdoes anyone\b|\banyone (?:know|recommend|got|have|used)\b|\brecommend(?:ation)?s?\b|\blooking for\b|\bneed (?:a|an|one|someone|help|to find)\b|\bhow much (?:did|does|do|would|was|is|are|for|to)\b|\bwhat (?:did|does|do|would) (?:it|that|this|yours|they) cost\b|\bwhere (?:did|can|do|could|would) (?:you|i|we)\b|\bwho (?:did|do|does|fitted|made|installed) (?:you|yours|your|it|this)\b|\b(?:quote|quotes|price|prices|pricing)\b|\bdm me\b|\binterested\b|\bwant (?:one|this|that|the same)\b/i;
+
+/**
+ * The comments of one post that could be leads: the commenter asks for something, the comment is
+ * about the topic on its own (or is a short ask under the post, like "how much was it?"), and it
+ * scores like ranking does (rank.js scoreItem, the post as context), so the post author's own
+ * replies, businesses and plain chatter drop out.
+ */
 export function commentLeads(platform, post, comments, cfg, now = Date.now()) {
   const minScore = Number(cfg.minScore ?? 4);
+  const terms = [...(cfg.keywords || []), ...(cfg.offerings || [])];
   return comments.map((c) => {
-    const item = { platform, kind: 'comment', text: String(c.text || ''), author: c.author || null, parentText: String(post.text || ''), parentAuthor: post.author || null,
+    const text = String(c.text || '');
+    const asks = ASKS.test(text.slice(0, 600));
+    const topical = keywordHits(text, terms).length > 0;
+    // a long comment (a Quora answer, a story) must be about the topic itself, not only its post
+    if (!asks || !(topical || text.length <= 280)) return null;
+    const item = { platform, kind: 'comment', text, author: c.author || null, parentText: String(post.text || ''), parentAuthor: post.author || null,
       comments: typeof c.comments === 'number' ? c.comments : null, postedAt: parseWhen(c.postedAt, now) };
     const s = scoreItem(item, { ...cfg, keywords: cfg.keywords || [], offerings: cfg.offerings || [] }, now);
     return s.excluded || s.score < minScore ? null : { ...c, score: s.score, reasons: s.reasons };
@@ -1001,7 +1119,7 @@ export function commentLeads(platform, post, comments, cfg, now = Date.now()) {
  * have no replies are skipped. Stops for this platform if a page asks for a login or a check.
  * Returns {page, read: [{post, comments}]} (page: a new tab if the old one was closed).
  */
-async function readComments({ browser, page, p, posts, pace, opts, ui, onEach }) {
+export async function readComments({ browser, page, p, posts, pace, opts, ui, onEach }) {
   const read = [];
   const todo = posts.filter((x) => x.comments !== 0);
   const gap = [pace.between[0] / 3, pace.between[1] / 3];
@@ -1014,7 +1132,8 @@ async function readComments({ browser, page, p, posts, pace, opts, ui, onEach })
       await wait(pace.load);
       const wall = await wallOf(page);
       if (wall) { console.log(`  ${SITES[p].name} ${wall === 'login' ? 'asks for a login' : 'shows a security check'} on a post page; its comments are skipped this time.`); break; }
-      await humanScroll(page, 3, pace);
+      await openComments(page, p);
+      await scrollComments(page, p, 3, pace);
       const dom = READ_COMMENTS[p] ? await evalIn(page, READ_COMMENTS[p]).catch(() => []) : [];
       const fromDom = p === 'x' ? dom.map((t) => ({ id: t.url.split('/').pop(), url: t.url, text: t.text, author: t.author, postedAt: t.postedAt, comments: t.comments })) : dom;
       const seen = new Set();
@@ -1127,7 +1246,8 @@ export async function runJobs({ browser, page, jobs, days, scrolls, pace, opts, 
   const searched = order.filter((p) => !skipNow.has(p) && plats[p].status !== 'waiting');
   const total = searched.reduce((t, p) => t + plats[p].found.size, 0);
   return { total, saved, searched, lines, page, found: Object.fromEntries(searched.map((p) => [p, [...plats[p].found.values()]])),
-    leads: searched.flatMap((p) => plats[p].leads || []), commentsRead: searched.reduce((t, p) => t + (plats[p].comments?.length || 0), 0) };
+    leads: searched.flatMap((p) => plats[p].leads || []), commentsRead: searched.reduce((t, p) => t + (plats[p].comments?.length || 0), 0),
+    commentsFound: searched.reduce((t, p) => t + (plats[p].comments || []).reduce((n, x) => n + x.comments.length, 0), 0) };
 }
 
 function doneSet(opts) {
@@ -1302,7 +1422,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
     }
   };
 
-  const pub = { at: run.at, lines: run.lines, commentsRead: run.commentsRead, posts: run.posts, leads: run.leads };
+  const pub = { at: run.at, lines: run.lines, commentsRead: run.commentsRead, commentsFound: run.commentsFound, dropped: run.dropped, posts: run.posts, leads: run.leads };
   const itemsObj = Object.fromEntries(items);
   const server = await startDesk(() => { lastSeen = Date.now(); return { run: pub, items: itemsObj, desk, closed: !!desk.closed }; }, onAction);
 
@@ -1652,7 +1772,9 @@ async function searchWithForm(opts) {
       target: c.perPlatform, idleMin: c.idleMinutes, terms: topicTerms(readConfig(), c.keywords), withComments: c.comments, cfg: readConfig() });
     state.skipped = [...new Set(skipped)];
     state.phase = 'done'; state.lines = result.lines; state.review = opts['review-first'] ? 'agent' : 'none';
-    state.message = `Found ${result.total} on-topic posts on ${names(result.searched) || 'no platform'}, and ${result.leads.length} potential lead${result.leads.length === 1 ? '' : 's'} in their comments.${state.skipped.length ? ` Skipped: ${names(state.skipped)}.` : ''}${cancelled ? ' Stopped early; what was found is kept.' : ''}`;
+    const per = result.searched.map((p) => `${SITES[p].name} ${result.found[p]?.length || 0}`).join(', ');
+    state.message = `Found ${result.total} post${result.total === 1 ? '' : 's'} (${per || 'no platform'}) and ${result.leads.length} possible lead${result.leads.length === 1 ? '' : 's'} in their comments`
+      + `${opts['review-first'] ? ', before your AI agent\'s check. The pages show what is left after it' : ''}.${state.skipped.length ? ` Skipped: ${names(state.skipped)}.` : ''}${cancelled ? ' Stopped early; what was found is kept.' : ''}`;
     await sleep(2500); // the form shows the final page before its server stops
   } finally {
     clearInterval(timer);
@@ -1706,7 +1828,8 @@ async function comments(opts) {
           browser.disconnect();
           process.exit(wall === 'login' ? EXIT_LOGIN : EXIT_CHECK);
         }
-        await humanScroll(page, 3, pace);
+        await openComments(page, post.platform);
+        await scrollComments(page, post.platform, 3, pace);
         const dom = post.platform === 'tiktok' ? await evalIn(page, extractTikTokComments).catch(() => []) : [];
         const seen = new Set();
         const list2 = [...cap.items, ...dom].filter((c) => c.text && c.text !== post.caption && !seen.has(c.text) && seen.add(c.text));

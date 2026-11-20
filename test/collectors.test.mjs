@@ -335,3 +335,31 @@ test('search form: served on 127.0.0.1 with a one-time token, JSON-only actions'
   } finally { await form.close(); }
 });
 
+
+test('commentLeads: only commenters who ask for something; rhetorical questions and advice are not leads', () => {
+  const cfg = { keywords: ['kitchen fitter', 'new kitchen cost'], offerings: ['kitchen fitting'], intentPhrases: ['recommend', 'how much'], minScore: 4 };
+  const post = { text: 'How much does a new kitchen installation cost in Leeds?', author: 'op' };
+  const leads = cb.commentLeads('quora', post, [
+    { text: 'Why are landlords viewed as hugely rich moneybags? Allow me to pose some different questions about rent.', author: 'a' },
+    { text: 'Kitchen remodelling costs so much for the same reason wedding venues do.', author: 'b' },
+    { text: 'How much did yours cost in the end?', author: 'c' },
+    { text: 'We are planning ours too. Can anyone recommend a kitchen fitter in Leeds who does evenings? '.repeat(4), author: 'd' },
+    { text: 'Long story about our holiday and the weather, but does anyone know a good hotel? '.repeat(6), author: 'e' },
+  ], cfg);
+  assert.deepEqual(leads.map((l) => l.author).sort(), ['c', 'd']);
+});
+
+test('facebookFromJson: posts from Facebook\'s page data (link, text, author, group, date), comments under them ignored', () => {
+  const story = {
+    post_id: '1470423121036052', creation_time: 1779991910,
+    url: 'https://www.facebook.com/groups/188090519269325/permalink/1470423121036052/',
+    actors: [{ name: 'Sam Lee' }], to: { __typename: 'Group', name: 'Leeds Home Owners' },
+    comet_sections: { content: { story: { message: { text: 'Can anyone recommend a kitchen fitter in Leeds?' } } },
+      feedback: { comments: { total_count: 4, edges: [{ node: { body: { text: 'x' }, comet_sections: { deep: { deeper: { message: { text: 'A comment under the post' } } } } } }] } } },
+  };
+  const lines = [JSON.stringify({ data: { serpResponse: { results: { edges: [{ node: { story } }] } } } }), JSON.stringify({ extensions: {} })].join('\n');
+  const items = cb.facebookFromJson(cb.jsonOf(`for (;;);${lines}`));
+  assert.equal(items.length, 1);
+  assert.deepEqual(items[0], { platform: 'facebook', url: 'https://www.facebook.com/groups/188090519269325/posts/1470423121036052/', text: 'Can anyone recommend a kitchen fitter in Leeds?',
+    author: 'Sam Lee', group: 'Leeds Home Owners', comments: 4, postedAt: new Date(1779991910 * 1000).toISOString() });
+});

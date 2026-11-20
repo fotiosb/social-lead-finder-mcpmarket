@@ -195,7 +195,7 @@ const clip = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined && o[k] !== null && o[k] !== '').map((k) => [k, o[k]]));
 
 /** Builds the run record from the search loop's result ({found, leads, lines}). */
-export function makeRun({ found = {}, leads = [], lines = [], commentsRead = 0 } = {}, { review = 'none', title = 'Search results' } = {}) {
+export function makeRun({ found = {}, leads = [], lines = [], commentsRead = 0, commentsFound = 0 } = {}, { review = 'none', title = 'Search results' } = {}) {
   const posts = []; const idOf = new Map();
   for (const [platform, items] of Object.entries(found)) {
     for (const it of items || []) {
@@ -206,7 +206,7 @@ export function makeRun({ found = {}, leads = [], lines = [], commentsRead = 0 }
   }
   const outLeads = leads.map((l, i) => ({ id: `c${i + 1}`, postId: idOf.get(l.post.url) || null, platform: l.platform,
     ...pick(l.comment, ['url', 'text', 'author', 'postedAt', 'comments', 'score', 'reasons']) })).filter((l) => l.postId);
-  return { at: new Date().toISOString(), title, review, reviewed: review !== 'agent', lines, commentsRead, posts, leads: outLeads, dropped: { posts: [], leads: [] } };
+  return { at: new Date().toISOString(), title, review, reviewed: review !== 'agent', lines, commentsRead, commentsFound, posts, leads: outLeads, dropped: { posts: [], leads: [] } };
 }
 
 export const saveRun = (run) => { fs.mkdirSync(here(), { recursive: true }); writeJson(RUN_FILE(), run); return run; };
