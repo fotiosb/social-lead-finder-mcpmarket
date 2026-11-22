@@ -151,7 +151,9 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      window, the pace, **how many posts to find per platform** and **how many minutes (up to 60)
      a platform may go without a new post before it stops**. They can also move a platform to
      free web search. The form opens with the settings of their last search, and whatever they
-     choose is saved for next time;
+     choose is saved for next time. Its keyword list is the business's saved keywords: one the
+     user unticks disappears and is no longer saved, one they type is added. Quote marks are
+     fine; Facebook, TikTok and Instagram search the words without them;
    - for each chosen platform that isn't logged in, its login page opens and **they log in
      themselves** (the tool never sees passwords). The form notices each login by itself;
    - logins they make in that window stay saved there, so each platform needs logging in only
@@ -184,10 +186,18 @@ form** in the Social Lead Finder window, so the user decides each time what runs
    - **Check them now, before the user sees them.** Word matching can't judge meaning: read each
      post and each lead against what the business offers and who its customers are (step 1). Drop
      the ones that are not really about it, for example "can I bathe my baby in the kitchen sink"
-     for a kitchen fitter, a landlord weighing up a new roof, or a restaurant's cooling costs, and
-     comments that are only chatter, praise or a competitor's advert:
+     for a kitchen fitter, a landlord weighing up a new roof, or a restaurant's cooling costs:
      `node scripts/collect-browser.js report --drop p3,p8,c2` (a dropped post takes its leads with
-     it; plain `report` when everything is fine). When unsure, keep it. This opens both pages in
+     it; plain `report` when everything is fine). When unsure, keep it.
+     **A comment is a real lead when its writer shows interest in the subject:** they ask for
+     something, praise the post or the product ("love these", "great tips"), comment positively,
+     say they want or need it, or talk about the subject in general (an answer about choosing
+     running shoes under a running-shoe question is a lead for a shoe shop). Drop a comment only
+     when it is by a seller, a competitor or the post's own author, is an advert or spam, is
+     negative about the subject, or is about something else (a story about painting their living
+     room under a kitchen post). Keyword matching keeps one-word keywords ("sneakers") without
+     the shared word of the other keywords when you check the results, so drop the ones that use
+     the word in another sense ("Trump's cabinet" for "cabinets"). This opens both pages in
      the Social Lead Finder window and remembers what you dropped (`leadfinder/off-topic.json`),
      so ranking never brings it back. `report --list` shows the run again (`--json` for data).
      Run `report` **in the background**: it keeps the reply desk open (step 7a) until the user
@@ -201,25 +211,43 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      on the same `report` command as your drops. If fewer than N leads are left
      after your drops, `report --drop ...` does not open the pages yet: it searches another round
      (the same platforms and keywords, further down the results, skipping every post already
-     found, kept or dropped), which takes as long as a search, so run it in the background. It
+     found, kept or dropped; up to 25 new posts per platform per round, the posts-per-platform
+     number does not apply), which takes as long as a search, so run it in the background. The
+     user's hour limit counts from when they pressed Start, includes your checks, and cuts a
+     round short when it is reached. It
      then prints only that round's new posts and leads (new ids, such as `p32`, `c4`) and
-     **REVIEW NEEDED** again: check them and run `report --drop ...` again. This repeats until
-     N leads are kept, the user's hour limit passes, a round finds no new post, or 12 rounds
-     have run. Each time it prints where the goal stands, for example `Lead goal: 3 of 10 leads
+     **REVIEW NEEDED** again: check them and run `report --drop ...` again **straight away, without
+     asking the user**: the rounds go on by themselves while there is time. A round that finds
+     nothing new searches another round on its own. This repeats until N leads are kept, the
+     user's hour limit passes, two rounds in a row find nothing new, or 12 rounds have run. When
+     the goal stops short, the Search results page shows **Search again**: it gives the goal a new
+     hour window from then and runs the next round; when your `report` command then ends with
+     **REVIEW NEEDED**, check the round and run `report --drop ...` as before. Each time it prints where the goal stands, for example `Lead goal: 3 of 10 leads
      kept after your AI agent's check, after 2 rounds`; pass that on. When a round finds little,
      suggest related keywords to the user and, with their OK, add them for the next rounds with
      `--add-keywords "a,b"`. `--stop-goal` ends the goal and opens the pages. Only the `report`
      right after a search or a round goes on searching: running `report` again later just opens
      the pages. Without `--review-first`, the rounds run straight on in the search itself. With
-     `--no-form`, set the goal with `--lead-target N --max-hours H`.
+     `--no-form`, set the goal with `--lead-target N --max-hours H`, and the area with `--area "Leeds, UK"` (add `--area-only`, `--area-search`).
+   - **Area.** When the user typed their area on the form, posts and leads that name it are
+     marked `names your area`. With "only my area", the others are left out and listed under
+     **LEFT OUT, NOT NAMING ...**; when one is clearly from there after all (a local group, a
+     local street), bring it back with `--restore p12` on your `report` command. The user can
+     also have each keyword searched with the area added.
    - Then show the user a short version of both listings in the chat and say how many you
      dropped and why, in one line. The Search results page also lists, folded per platform,
-     what you dropped, so the user can see what was left out. The pages are `leadfinder/results.html` and
+     what was left out, each with a **Restore** button: the user can bring back anything you
+     dropped (it leaves `off-topic.json` again). `report --restore p3,c2` does the same. The pages are `leadfinder/results.html` and
      `leadfinder/leads.html` (each post's leads fold open and shut).
    - **exit 5, FORM NOT SUBMITTED:** nothing was chosen within 30 minutes (`--form-timeout`).
      Ask whether to open it again.
    - If a search page asks for a login or shows a security check mid-run, the window is restored
      and the form asks the user to sort it out there or skip that platform; the run continues.
+
+**Facebook groups.** Facebook's search across all posts rarely finds local customers. On the
+form, **Find my groups** reads the list of groups the user belongs to (a tab opens on
+facebook.com/groups/joins and closes again; it only reads) and shows them as checkboxes;
+suggest ticking the local ones. With `--no-form`, pass `--groups <links>`.
 
 **Fallbacks, when the form can't be used** (the user prefers to choose in the chat, or the window
 can't show a page), add `--no-form`:

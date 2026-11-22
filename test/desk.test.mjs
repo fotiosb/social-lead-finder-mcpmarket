@@ -78,6 +78,7 @@ test('reply desk: tick, write, the reply lands in the platform\'s own box (not s
     await form.setRequestInterception(true);
     form.on('request', (r) => r.respond({ status: 200, contentType: 'text/html', body: '<html><body>form</body></html>' }));
     await form.goto('http://127.0.0.1:9/?t=form');
+    form.removeAllListeners('request'); await form.setRequestInterception(false); // its server has stopped, like after a search
     const work = await real.newPage();
     await work.setRequestInterception(true);
     work.on('request', (r) => r.respond({ status: 200, contentType: 'text/html', body: '<html><body>search</body></html>' }));
@@ -88,7 +89,8 @@ test('reply desk: tick, write, the reply lands in the platform\'s own box (not s
     for (let i = 0; i < 40 && tabs.length < 2; i++) { await new Promise((r) => setTimeout(r, 250)); tabs = (await real.pages()).filter((t) => desk.isDeskUrl(t.url())); }
     const urls = (await real.pages()).map((t) => t.url());
     assert.deepEqual(tabs.map((t) => desk.deskView(t.url())).sort(), ['leads', 'results']);
-    assert.ok(urls.includes('http://127.0.0.1:9/?t=form'), 'the form tab stays');
+    assert.ok(!urls.includes('http://127.0.0.1:9/?t=form'), 'the form tab (its page has stopped) becomes the Search results tab');
+    assert.equal(urls.length, 2, 'two tabs: Search results and Leads in comments');
     assert.ok(!urls.some((u) => u.includes('reddit.com')), 'the search tab closes');
 
     const results = tabs.find((t) => desk.deskView(t.url()) === 'results');

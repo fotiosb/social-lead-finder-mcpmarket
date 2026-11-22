@@ -59,8 +59,8 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startForm } from './form.js';
 import { sourcesFor, BROWSER_RISKY, BROWSER_DEFAULT, pickPosts, platformName, PLATFORMS, applyInitOptions } from './setup.js';
-import { onTopic, tidyCounts, topicTerms, scoreItem, parseWhen, keywordHits, normaliseUrl, ASKS } from './rank.js';
-import { makeRun, saveRun, loadRun, dropFromRun, runListing, writeReports, addWebResults, mergeRound, goalStatus, leadCount, markAsking } from './review.js';
+import { onTopic, tidyCounts, topicTerms, scoreItem, parseWhen, keywordHits, normaliseUrl, ASKS, asksFor, showsInterest } from './rank.js';
+import { makeRun, saveRun, loadRun, dropFromRun, runListing, writeReports, addWebResults, mergeRound, goalStatus, leadCount, markAsking, restoreInRun, restartGoal } from './review.js';
 import { startDesk, deskItems, loadDesk, saveDesk, deskItem, mergeDrafts, findReplyBox, isDeskUrl, deskView, draftsNeededFile, ONE_LINE } from './desk.js';
 import { loadSettings, llamaStatus, pullModel, draftWithLlama, systemPrompt, cleanReply, flagReply, ANGLES, PLATFORM_NOTES } from './draft.js';
 
@@ -332,6 +332,21 @@ export function hasLogin(cookies, platform, now = Date.now()) {
     && !(c.expires > 0 && c.expires * 1000 < now));
 }
 
+/** Runs on facebook.com/groups/joins: the groups the user belongs to, by name and link (read only). */
+export function facebookGroupList() {
+  const skip = new Set(['feed', 'discover', 'joins', 'create', 'notifications', 'you', 'search', 'category', 'learn', 'manage', 'member_requests', 'pending', 'your_groups', 'invites']);
+  const out = new Map();
+  for (const a of document.querySelectorAll('a[href*="/groups/"]')) {
+    let u; try { u = new URL(a.getAttribute('href'), location.href); } catch { continue; }
+    const m = u.pathname.match(/^\/groups\/([^/]+)\/?$/);
+    if (!m || skip.has(m[1].toLowerCase())) continue;
+    const name = String(a.innerText || a.getAttribute('aria-label') || '').trim().split('\n')[0].trim();
+    if (!name || name.length > 120 || /^(view group|see all|join group|visit group|see more)$/i.test(name) || /^\d+\s/.test(name)) continue;
+    if (!out.has(m[1])) out.set(m[1], { url: `https://www.facebook.com/groups/${m[1]}/`, name });
+  }
+  return [...out.values()];
+}
+
 // Runs in the page: is this a login page, or a security check the user has to clear?
 export function pageWall() {
   const u = location.href;
@@ -464,7 +479,13 @@ async function ensureLogins(browser, page, platforms, opts, pace) {
 const bucket = (days, opts) => opts.find(([d]) => days <= d)?.[1] ?? opts.at(-1)[1];
 const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 
+export const bareKeyword = (k) => String(k || '').replace(/["\u201C\u201D]/g, '').replace(/\s+/g, ' ').trim();
+/** A keyword for the log: in quotes once, whether or not the user typed them. */
+export const quoted = (k) => `"${bareKeyword(k)}"`;
+
 export function searchUrl(platform, keyword, days = 30, { group = null, now = Date.now() } = {}) {
+  // Facebook, TikTok and Instagram find almost nothing for an exact phrase in quotes
+  if (['facebook', 'tiktok', 'instagram'].includes(platform)) keyword = bareKeyword(keyword);
   const q = encodeURIComponent(keyword);
   switch (platform) {
     case 'reddit': return `https://www.reddit.com/search/?q=${q}&type=posts&sort=new&t=${bucket(days, [[1, 'day'], [7, 'week'], [31, 'month'], [366, 'year'], [Infinity, 'all']])}`;
@@ -1013,6 +1034,13 @@ export const IDLE_MAX = 60;
 // the lead goal: keep searching, round after round, until this many leads are kept
 export const GOAL_MAX = 100;
 export const HOURS_MAX = 24;
+// with a lead goal, each round takes up to this many new posts per platform
+export const GOAL_ROUND_POSTS = 25;
+/** "kitchen fitter" -> also "kitchen fitter Leeds" (the first part of the area), when asked for. */
+export const withArea = (keywords, area) => {
+  const place = String(area || '').split(',')[0].trim();
+  return place ? [...new Set([...keywords, ...keywords.filter((k) => !k.toLowerCase().includes(place.toLowerCase())).map((k) => `${k} ${place}`)])] : keywords;
+};
 const goalOf = (n) => { const v = Number(n); return Number.isInteger(v) && v >= 1 && v <= GOAL_MAX ? v : 0; };
 const hoursOf = (n, fb = 4) => { const v = Number(n); return v >= 1 && v <= HOURS_MAX ? v : fb; };
 const clampInt = (v, lo, hi, fb) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 ? Math.min(hi, Math.max(lo, n)) : fb; };
@@ -1078,7 +1106,7 @@ async function searchOne({ browser, page, j, days, scrolls, pace, opts, ui, plat
         const when = Date.parse(parseWhen(raw.postedAt) || '');
         if (when && Date.now() - when > days * 86400000) { plat.off.add(raw.url); j.result.old = (j.result.old || 0) + 1; continue; }
         const it = tidyCounts({ ...raw, foundVia: j.kw, ...(j.group ? { groupUrl: j.group } : {}) });
-        if (!onTopic(it, terms)) { plat.off.add(raw.url); j.result.off++; continue; }
+        if (!onTopic(it, terms, { loose: !!opts?.['review-first'] })) { plat.off.add(raw.url); j.result.off++; continue; }
         plat.found.set(raw.url, it); added++;
       }
       if (added) { j.result.fresh += added; plat.lastNew = Date.now(); plat.onNew(); }
@@ -1094,7 +1122,7 @@ async function searchOne({ browser, page, j, days, scrolls, pace, opts, ui, plat
     // only a really closed window ends the run; a closed tab gets a new one (runJobs)
     if (!isConnected(browser)) throw new Error('The Social Lead Finder window was closed. Run the command again to reopen it and continue.');
     if (page.isClosed()) return 'tab-closed';
-    console.warn(`  "${j.kw}": failed (${e.message.split('\n')[0]}); moving on`);
+    console.warn(`  ${quoted(j.kw)}: failed (${e.message.split('\n')[0]}); moving on`);
     return 'end';
   } finally { cap.stop(); }
 }
@@ -1116,10 +1144,10 @@ export function commentLeads(platform, post, comments, cfg, now = Date.now()) {
   const terms = [...(cfg.keywords || []), ...(cfg.offerings || [])];
   return comments.map((c) => {
     const text = String(c.text || '');
-    const asks = ASKS.test(text.slice(0, 600));
+    const asks = asksFor(text); const keen = showsInterest(text);
     const topical = keywordHits(text, terms).length > 0;
     // a long comment (a Quora answer, a story) must be about the topic itself, not only its post
-    if (!asks || !(topical || text.length <= 280)) return null;
+    if (!(asks || keen || topical) || !(topical || text.length <= 280)) return null;
     const item = { platform, kind: 'comment', text, author: c.author || null, parentText: String(post.text || ''), parentAuthor: post.author || null,
       comments: typeof c.comments === 'number' ? c.comments : null, postedAt: parseWhen(c.postedAt, now) };
     const s = scoreItem(item, { ...cfg, keywords: cfg.keywords || [], offerings: cfg.offerings || [] }, now);
@@ -1180,7 +1208,12 @@ export async function readComments({ browser, page, p, posts, pace, opts, ui, on
  * check: 'retry' (the user sorted it out) or 'skip'. Without a ui it skips that platform
  * (--logged-in-only) or stops with exit 3/4.
  */
-export async function runJobs({ browser, page, jobs, days, scrolls, pace, opts, done, sweepId, skipped, ui = null, target = TARGET_DEFAULT, idleMin = IDLE_DEFAULT, terms = [], withComments = false, cfg = {}, known = null }) {
+export async function runJobs({ browser, page, jobs, days, scrolls, pace, opts, done, sweepId, skipped, ui = null, target = TARGET_DEFAULT, idleMin = IDLE_DEFAULT, terms = [], withComments = false, cfg = {}, known = null, deadline = 0 }) {
+  // a time limit (the lead goal's hours) stops the search like the Stop button, and says so
+  const timeUp = () => !!deadline && Date.now() > deadline;
+  const userUi = ui;
+  const userStopped = () => !!userUi?.stopped?.();
+  ui = { ...(userUi || {}), stopped: () => userStopped() || timeUp() };
   const skipNow = new Set(skipped);
   const order = [...new Set(jobs.map((j) => j.p))];
   const plats = Object.fromEntries(order.map((p) => [p, { found: new Map(), off: new Set(), known, lastNew: 0, onNew: () => {}, status: 'waiting', target }]));
@@ -1200,7 +1233,7 @@ export async function runJobs({ browser, page, jobs, days, scrolls, pace, opts, 
   for (const [n, p] of order.entries()) {
     const plat = plats[p];
     const pj = jobs.filter((j) => j.p === p);
-    if (ui?.stopped?.()) break;
+    if (ui?.stopped?.()) { if (timeUp() && !userStopped()) lines.push(`${SITES[p].name}: not searched (the time limit was reached)`); continue; }
     if (skipNow.has(p) || ui?.skipped?.(p)) { if (!skipNow.has(p)) { skipNow.add(p); skipped.push(p); } plat.status = 'skipped'; tell(); continue; }
     if (n) await wait(pace.platform);
     plat.status = 'searching'; plat.lastNew = Date.now(); plat.onNew = tell;
@@ -1208,12 +1241,17 @@ export async function runJobs({ browser, page, jobs, days, scrolls, pace, opts, 
     await page.goto(SITES[p].home, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
     await wait(pace.load);
     let why = 'end';
-    for (const [k, j] of pj.entries()) {
+    // a verification check can hide the results for a while: once the user has completed it, the
+    // keywords that found nothing before it are searched again (once)
+    const queue = [...pj]; let cleared = false;
+    const platUi = ui.wall ? { ...ui, wall: async (...a) => { const r = await ui.wall(...a); if (r === 'retry') cleared = true; return r; } } : ui;
+    for (let k = 0; k < queue.length; k++) {
+      const j = queue[k];
       if (ui?.stopped?.()) { why = 'stopped'; break; }
       if (k) await wait(pace.between);
-      const need = plat.found.size + Math.ceil((target - plat.found.size) / (pj.length - k));
+      const need = plat.found.size + Math.ceil((target - plat.found.size) / (queue.length - k));
       current = `${SITES[p].name}: "${j.kw}"${j.group ? ' (group)' : ''}`; tell();
-      const one = () => searchOne({ browser, page, j, days, scrolls, pace, opts, ui, plat, need, idleMs, terms, saveNow: () => { saveP(p); return saved; } });
+      const one = () => searchOne({ browser, page, j, days, scrolls, pace, opts, ui: platUi, plat, need, idleMs, terms, saveNow: () => { saveP(p); return saved; } });
       why = await one();
       if (why === 'tab-closed') {
         console.log('  the search tab was closed; opening a new one and trying again');
@@ -1223,7 +1261,13 @@ export async function runJobs({ browser, page, jobs, days, scrolls, pace, opts, 
         why = await one();
         if (why === 'tab-closed') why = 'end';
       }
-      console.log(`  "${j.kw}"${j.group ? ` in ${j.group}` : ''}: ${j.result.fresh} posts${j.result.off ? ` (${j.result.off} off-topic dropped)` : ''}`);
+      console.log(`  ${quoted(j.kw)}${j.group ? ` in ${j.group}` : ''}${j.again ? ' (again, after the check)' : ''}: ${j.result.fresh} posts${j.result.off ? ` (${j.result.off} off-topic dropped)` : ''}`);
+      if (cleared) {
+        cleared = false;
+        const again = queue.slice(0, k).filter((e) => !e.again && e.result?.fresh === 0 && !queue.some((q) => q.again && q.kw === e.kw && q.group === e.group))
+          .map((e) => ({ ...e, again: true, result: null }));
+        if (again.length) { queue.push(...again); console.log(`  after the check, searching again: ${again.map((e) => `"${e.kw}"`).join(', ')}`); }
+      }
       if (why === 'skip' || why === 'stopped') break;
       markDone(j);
       if (plat.found.size >= target) { why = 'enough'; break; }
@@ -1234,15 +1278,16 @@ export async function runJobs({ browser, page, jobs, days, scrolls, pace, opts, 
       if (!skipNow.has(p)) { skipNow.add(p); skipped.push(p); }
       plat.status = 'skipped';
     } else {
-      plat.status = { enough: 'target', idle: 'idle', stopped: 'stopped' }[why] || 'end';
-      const said = { target: `reached ${target}`, idle: `stopped: no new post for ${idleMin} minute${idleMin === 1 ? '' : 's'}`, end: 'no more results for these keywords', stopped: 'stopped by you' }[plat.status];
+      if (why === 'stopped' && timeUp() && !userStopped()) why = 'time';
+      plat.status = { enough: 'target', idle: 'idle', stopped: 'stopped', time: 'time' }[why] || 'end';
+      const said = { target: `reached ${target}`, idle: `stopped: no new post for ${idleMin} minute${idleMin === 1 ? '' : 's'}`, end: 'no more results for these keywords', stopped: 'stopped by you', time: 'stopped: the time limit was reached' }[plat.status];
       lines.push(`${SITES[p].name}: ${plat.found.size} of ${target} posts (${said})${plat.off.size ? `; ${plat.off.size} off-topic dropped` : ''}`);
       console.log(`  ${lines.at(-1)}`);
     }
     saveP(p);
     tell();
     // then the comments of each post found: people asking there are leads too
-    if (withComments && plat.status !== 'skipped' && plat.status !== 'stopped' && plat.found.size && !ui?.stopped?.()) {
+    if (withComments && !['skipped', 'stopped', 'time'].includes(plat.status) && plat.found.size && !ui?.stopped?.()) {
       const after = plat.status;
       plat.status = 'comments'; current = `${SITES[p].name}: reading comments`; tell();
       await wait(pace.between);
@@ -1290,7 +1335,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
   const s = loadSettings();
   const cfg = readConfig();
   const items = deskItems(run);
-  const desk = loadDesk(run, { ai: cfg.replyAi === 'agent' ? 'agent' : 'llama' });
+  const desk = loadDesk(run, { ai: cfg.replyAi === 'llama' ? 'llama' : 'agent' });
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const promptItem = (it) => ({ platform: it.platform, kind: it.kind, text: it.text, author: it.author, group: it.group, parentText: it.parentText, parentAuthor: it.parentAuthor });
   let views = ['results', 'leads'];
@@ -1390,7 +1435,14 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
         const c = readConfig(); c.replyAi = desk.ai; writeJson(path.join(DIR, 'config.json'), c);
         save(); return { ok: true };
       }
-      case 'llama-check': desk.llama = await llamaStatus(s); if (desk.llama.status === 'ready') llamaLoop(); return { ok: true };
+      case 'llama-check': desk.llama = { ...(await llamaStatus(s)), checkedAt: new Date().toISOString() }; if (desk.llama.status === 'ready') llamaLoop(); return { ok: true };
+      case 'search-again': {
+        const g = goalStatus(run);
+        if (!g || g.open || g.why === 'reached') return { error: 'There is nothing to search again for.' };
+        desk.searchAgain = true; setTimeout(() => finish('search-again'), 600);
+        console.log('The user pressed Search again on the results page.');
+        return { ok: true };
+      }
       case 'llama-pull': {
         if (desk.pull && !desk.pull.done && !desk.pull.error) return { ok: true };
         desk.pull = { pct: 0, status: 'starting' };
@@ -1438,13 +1490,26 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
       }
       case 'send': return sendReply(a.id, String(a.text ?? ''));
       case 'finish': desk.closed = true; setTimeout(() => finish('finished'), 1800); return { ok: true };
+      case 'restore': { // the user brings back a post or lead that was dropped
+        const ids = [].concat(a.id || []).map(String);
+        try { run = saveRun(restoreInRun(run, ids)); } catch (e) { return { error: e.message }; }
+        for (const [k, v] of deskItems(run)) if (!items.has(k)) items.set(k, v);
+        publish(); writeReports(run);
+        console.log(`Brought back by the user: ${ids.join(', ')}.`);
+        return { ok: true };
+      }
       default: return { error: 'unknown action' };
     }
   };
 
-  const pub = { at: run.at, review: run.review, lines: run.lines, commentsRead: run.commentsRead, commentsFound: run.commentsFound, dropped: run.dropped,
-    droppedItems: run.droppedItems, goalText: goalStatus(run)?.text || '', posts: run.posts, leads: run.leads };
-  const itemsObj = Object.fromEntries(items);
+  let pub; let itemsObj;
+  function publish() {
+    pub = { at: run.at, review: run.review, lines: run.lines, commentsRead: run.commentsRead, commentsFound: run.commentsFound, dropped: run.dropped,
+      droppedItems: run.droppedItems, goalText: goalStatus(run)?.text || '', area: run.area || null,
+      goalShort: (() => { const g = goalStatus(run); return g && !g.open && g.why !== 'reached' ? run.goal.maxHours || 4 : 0; })(), posts: run.posts, leads: run.leads };
+    itemsObj = Object.fromEntries(items);
+  }
+  publish();
   const server = await startDesk(() => { lastSeen = Date.now(); return { run: pub, items: itemsObj, desk, closed: !!desk.closed }; }, onAction);
 
   // the tabs: desk pages from an earlier desk are reused, the search tab and empty tabs close
@@ -1457,10 +1522,11 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
     if (t.url() === 'about:blank' || onPlatform(t.url())) await t.close().catch(() => {});
   }
   let front = null;
+  const stale = tabs.filter((t) => !old.includes(t) && /^http:\/\/127\.0\.0\.1:\d+\/\?t=/.test(t.url()));
   for (const t of old) { await t.goto(server.url(deskView(t.url()))).catch(() => {}); if (views.includes(deskView(t.url())) && !front) front = t; }
   for (const v of views) {
     if (old.some((t) => deskView(t.url()) === v)) continue;
-    const t = await browser.newPage();
+    const t = stale.shift() || await browser.newPage();
     await t.goto(server.url(v)).catch(() => {});
     front ||= t;
   }
@@ -1474,7 +1540,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
   const why = await ended;
   clearInterval(idle);
   browser.off?.('disconnected', onGone);
-  if (why !== 'agent') desk.closed = true;
+  if (why !== 'agent' && why !== 'search-again') desk.closed = true;
   save();
   await server.close();
   const st = (k) => desk.selected.filter((i) => desk.items[i]?.status === k).length;
@@ -1485,6 +1551,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
     console.log('Write the drafts as that file says, then run in the background: node scripts/collect-browser.js report --drafts <your file>');
     process.exitCode = 6;
   }
+  if (why === 'search-again') console.log('Searching again: the pages come back when it is done.');
   if (isConnected(browser)) browser.disconnect();
   return why;
 }
@@ -1494,9 +1561,9 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
  * shows the two pages in the search window. With --review-first the pages wait for the agent: it
  * checks every post and lead, drops the off-topic ones and opens the pages (`report --drop ...`).
  */
-async function finishRun(result, skipped, opts, browser, goal = null) {
+async function finishRun(result, skipped, opts, browser, goal = null, area = null) {
   const review = opts['review-first'] ? 'agent' : 'none';
-  let run = saveRun(addWebResults(makeRun(result, { review, goal })).run);
+  let run = saveRun(addWebResults(makeRun(result, { review, goal, area })).run);
   console.log(`Done: ${result.total} on-topic posts from ${names(result.searched) || 'no platform'}, ${run.leads.length} potential lead${run.leads.length === 1 ? '' : 's'} in their comments.${result.saved.length ? ` Saved ${result.saved.map((f) => path.basename(f)).join(', ')}.` : ''}`);
   skippedNote(skipped);
   console.log('');
@@ -1535,6 +1602,10 @@ async function report(opts) {
   run = web.run;
   const seen = (r) => ({ ...r, posts: r.posts.map(({ unchecked, ...p }) => p) });
   if (opts.list) { saveRun(seen(run)); return opts.json ? console.log(JSON.stringify(run, null, 2)) : runListing(run); }
+  if (typeof opts.restore === 'string' && !opts.drafts) {
+    run = restoreInRun(run, list(opts.restore));
+    console.log(`Brought back: ${run.restored.join(', ')}. Now ${run.posts.length} posts and ${run.leads.length} leads.`);
+  }
   const drop = opts.drafts ? [] : list(typeof opts.drop === 'string' ? opts.drop : '');
   if (drop.length) {
     run = dropFromRun(run, drop);
@@ -1563,26 +1634,38 @@ async function report(opts) {
   const gs = goalStatus(run);
   if (gs?.open && run.goal.awaiting && !opts.drafts) {
     run = saveRun({ ...run, reviewed: true, goal: { ...run.goal, awaiting: false } });
-    console.log(`${gs.text} Searching round ${gs.round + 1}.`);
+    while (goalStatus(run)?.open) {
+    const before = goalStatus(run);
+    console.log(`${before.text} Searching round ${before.round + 1}.`);
     const r = await goalRound(run, opts);
     run = saveRun(r.run);
     const now = goalStatus(run);
-    if (r.posts.length && !run.goal.stopped) {
+    if (run.review !== 'agent') continue; // nobody checks: the next round starts while the goal is open
+    if (!r.posts.length && !r.leads.length && !(r.outside || []).length) {
+      if (now.open) console.log(`Round ${now.round}: nothing new. There is still time, so it searches another round.`);
+      continue;
+    }
+    if (!run.goal.stopped) {
       saveRun({ ...run, goal: { ...run.goal, awaiting: true } });
       console.log(`\nRound ${now.round}: ${r.posts.length} new post${r.posts.length === 1 ? '' : 's'} and ${r.leads.length} new possible lead${r.leads.length === 1 ? '' : 's'}.`);
-      runListing({ ...run, posts: r.posts, leads: r.leads });
+      runListing({ ...run, posts: r.posts, leads: r.leads, droppedItems: { posts: r.outside || [], leads: [] } });
       console.log(`\nREVIEW NEEDED: check the new posts and leads above the same way: node scripts/collect-browser.js report --drop p40,c9 (or just \`report\`).`
         + ` ${now.text} After the check it searches again while the goal is not reached; --add-keywords "a,b" adds keywords, --stop-goal ends it and opens the pages.`);
       return;
     }
-    run = saveRun({ ...run, goal: { ...run.goal, lastNew: 0 } });
+    }
   } else if (gs && run.goal.awaiting) run = saveRun({ ...run, goal: { ...run.goal, awaiting: false } });
   if (gs) console.log(goalStatus(run).text);
   run = saveRun({ ...run, reviewed: true });
   writeReports(run);
   if (opts['no-open']) return console.log('Pages written: leadfinder/results.html and leadfinder/leads.html');
   const { browser } = await openWindow(opts, { quiet: true });
-  await runDesk({ browser, run, opts, draftsFile: typeof opts.drafts === 'string' ? opts.drafts : null });
+  const ended = await runDesk({ browser, run, opts, draftsFile: typeof opts.drafts === 'string' ? opts.drafts : null });
+  if (ended === 'search-again') {
+    const again = saveRun(restartGoal(loadRun()));
+    console.log(`Search again: a new ${again.goal.maxHours}-hour window from now for the lead goal.`);
+    return report({ ...opts, drop: undefined, restore: undefined, asking: undefined, 'not-asking': undefined, 'add-keywords': undefined, 'stop-goal': false, drafts: undefined, list: false });
+  }
 }
 
 async function closeWindow(browser, opts) {
@@ -1608,7 +1691,7 @@ export function firstChoice(p, { pre = [], skip = [], allowed = [], acceptRisk =
  */
 function saveLastSearch(last, { groups = null } = {}) {
   const file = path.join(DIR, 'config.json'); const cur = readJson(file, {});
-  cur.keywords = [...new Set([...last.keywords, ...(cur.keywords || [])])];
+  cur.keywords = [...new Set(last.keywords)]; // the form's list: keywords removed there are gone, new ones are kept
   cur.maxAgeDays = last.days;
   if (groups) cur.facebookGroups = groups;
   cur.lastSearch = { ...last, at: new Date().toISOString() };
@@ -1634,13 +1717,15 @@ async function search(opts) {
   const idleMin = idleOf(opts['idle-minutes'], idleOf(last.idleMinutes));
   const withComments = opts['no-comments'] ? false : opts.comments ? true : last.comments !== false;
   const { sweepId, done } = doneSet(opts);
-  const jobs = jobsFor(platforms, keywords, cfg, opts).filter((j) => !done.has(jobKey(j)));
+  const area = typeof opts.area === 'string' && opts.area.trim() ? { place: opts.area.trim(), mode: opts['area-only'] ? 'only' : 'first' } : null;
+  const jobs = jobsFor(platforms, area && opts['area-search'] ? withArea(keywords, area.place) : keywords, cfg, opts).filter((j) => !done.has(jobKey(j)));
   if (!jobs.length) return console.log('Every search for this sweep is already done. Next: rank.js ingest (or --restart to search again).');
   const leadTarget = goalOf(opts['lead-target']);
   if (opts['lead-target'] !== undefined && !leadTarget) throw new Error(`--lead-target: a number from 1 to ${GOAL_MAX}`);
   if (leadTarget && !withComments) throw new Error('--lead-target counts the leads in comments: leave out --no-comments.');
-  const goal = leadTarget ? { target: leadTarget, maxHours: hoursOf(opts['max-hours']), search: { platforms, keywords, groups: list(opts.groups).length ? list(opts.groups) : cfg.facebookGroups || [],
-    days, pace: paceName, perPlatform: target, idleMinutes: idleMin, scrolls } } : null;
+  const goal = leadTarget ? { target: leadTarget, maxHours: hoursOf(opts['max-hours']), startedAt: new Date().toISOString(), search: { platforms, keywords, groups: list(opts.groups).length ? list(opts.groups) : cfg.facebookGroups || [],
+    days, pace: paceName, perPlatform: GOAL_ROUND_POSTS, idleMinutes: idleMin, scrolls, area: area?.place, areaSearch: !!(area && opts['area-search']) } } : null;
+  const deadline = goal ? Date.parse(goal.startedAt) + goal.maxHours * 3600000 : 0;
 
   notice([...new Set(jobs.map((j) => j.p))], jobs.length, scrolls, pace, await windowNote(opts), { target, idleMin, comments: withComments });
   saveLastSearch({ platforms, keywords, days, pace: paceName, perPlatform: target, idleMinutes: idleMin, comments: withComments });
@@ -1656,9 +1741,9 @@ async function search(opts) {
   let result;
   try {
     result = await runJobs({ browser, page, jobs: jobs.filter((j) => logins.platforms.includes(j.p)), days, scrolls, pace, opts, done, sweepId, skipped,
-      ui: interactive(opts) ? ttyUi : null, target, idleMin, terms: topicTerms(readConfig(), keywords), withComments, cfg: readConfig() });
+      ui: interactive(opts) ? ttyUi : null, deadline, target: goal ? GOAL_ROUND_POSTS : target, idleMin, terms: topicTerms(readConfig(), keywords), withComments, cfg: readConfig() });
   } finally { if (!result) await closeWindow(browser, opts); }
-  await finishRun(result, skipped, opts, browser, goal);
+  await finishRun(result, skipped, opts, browser, goal, area);
 }
 
 /**
@@ -1696,6 +1781,8 @@ async function searchWithForm(opts) {
     leadTarget: opts['lead-target'] !== undefined ? goalOf(opts['lead-target']) : goalOf(last.leadTarget), maxHours: hoursOf(opts['max-hours'], hoursOf(last.maxHours)),
     limits: { perPlatformMax: TARGET_MAX, idleMax: IDLE_MAX, goalMax: GOAL_MAX, hoursMax: HOURS_MAX },
     groups: list(opts.groups).length ? list(opts.groups) : Array.isArray(cfg.facebookGroups) ? cfg.facebookGroups : [],
+    area: typeof opts.area === 'string' ? opts.area : typeof last.area === 'string' ? last.area : String(cfg.business?.location || ''),
+    areaMode: last.areaMode === 'only' ? 'only' : 'first', areaSearch: !!last.areaSearch, fbGroups: null, loginCheck: null, goalRoundPosts: GOAL_ROUND_POSTS,
     login: {}, progress: {}, wall: null, skipped: [], message: '',
   };
   const P = (id) => state.platforms.find((p) => p.id === id);
@@ -1720,18 +1807,28 @@ async function searchWithForm(opts) {
       const n = Number(c.perPlatform); const m = Number(c.idleMinutes);
       if (!(n >= 1 && n <= TARGET_MAX)) return { error: `Results per platform: choose a number from 1 to ${TARGET_MAX}.` };
       if (!(m >= 1 && m <= IDLE_MAX)) return { error: `Minutes without new results: choose a number from 1 to ${IDLE_MAX}.` };
+      const area = String(c.area || '').trim().slice(0, 120); const areaMode = c.areaMode === 'only' ? 'only' : 'first';
+      if (areaMode === 'only' && !area) return { error: 'Only posts from your area: type your city, state or country first.' };
       const leadTarget = c.leadTarget ? goalOf(c.leadTarget) : 0; const maxHours = hoursOf(c.maxHours, 0);
       if (c.leadTarget && !leadTarget) return { error: `Lead goal: choose a number from 1 to ${GOAL_MAX}.` };
       if (leadTarget && !maxHours) return { error: `Stop the lead goal after: choose a number of hours from 1 to ${HOURS_MAX}.` };
       if (leadTarget && c.comments === false) return { error: 'The lead goal counts the leads in comments: tick "Also read the comments".' };
       state.phase = 'starting';
-      resolveChoice({ search, web, notNow, keywords, days, pace: PACES[c.pace] ? c.pace : 'normal', groups, acceptRisk: !!c.acceptRisk, restart: !!c.restart, perPlatform: targetOf(n), idleMinutes: idleOf(m), comments: c.comments !== false, leadTarget, maxHours: maxHours || 4 });
+      resolveChoice({ search, web, notNow, keywords, days, pace: PACES[c.pace] ? c.pace : 'normal', groups, acceptRisk: !!c.acceptRisk, restart: !!c.restart, perPlatform: targetOf(n), idleMinutes: idleOf(m), comments: c.comments !== false, leadTarget, maxHours: maxHours || 4,
+        area, areaMode, areaSearch: !!c.areaSearch && !!area, startedAt: new Date().toISOString() });
       return { ok: true };
     },
     async onAction(a) {
       if (a?.type === 'cancel') { cancelled = true; resolveChoice(null); return; }
       if (a?.type === 'skip' && SITES[a.platform]) { skipReq.add(a.platform); return; }
-      if (a?.type === 'refresh' && browser && state.phase === 'choose') { await refreshLogins(true); return; }
+      if (a?.type === 'refresh' && browser && state.phase === 'choose') {
+        if (state.loginCheck === 'checking') return;
+        state.loginCheck = 'checking';
+        for (const p of state.platforms) p.loggedIn = null;
+        try { await refreshLogins(true); } finally { state.loginCheck = new Date().toISOString(); }
+        return;
+      }
+      if (a?.type === 'fb-groups' && browser && state.phase === 'choose') { await findGroups(); return; }
       if (a?.type === 'reopen' && SITES[a.platform] && browser) {
         let t = loginTabs[a.platform];
         if (!t || t.isClosed()) { t = loginTabs[a.platform] = await browser.newPage(); await t.goto(SITES[a.platform].login, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); }
@@ -1746,13 +1843,38 @@ async function searchWithForm(opts) {
       const s = hasLogin(cookies, p.id);
       if (s !== null) p.loggedIn = s;
       else if (withQuora) {
-        await work.goto(SITES[p.id].home, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
-        await wait(pace().load);
-        let w = await tabWall(work);
-        if (w === 'check') w = await showCheck(p, work);
-        p.loggedIn = w === 'check' ? null : w !== 'login';
+        const t = await browser.newPage();
+        try {
+          await t.goto(SITES[p.id].home, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+          await wait(pace().load);
+          let w = await tabWall(t);
+          if (w === 'check') w = await showCheck(p, t);
+          p.loggedIn = w === 'check' ? null : w !== 'login';
+        } finally { await t.close().catch(() => {}); await formTab?.bringToFront().catch(() => {}); }
       }
     }
+  }
+  // "Find my groups": reads the list of Facebook groups the user belongs to, in a tab that closes again
+  async function findGroups() {
+    if (state.fbGroups?.status === 'looking') return;
+    state.fbGroups = { status: 'looking', list: [] };
+    const t = await browser.newPage();
+    try {
+      await t.goto('https://www.facebook.com/groups/joins/?nav_source=tab', { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+      await wait(pace().load);
+      let w = await tabWall(t);
+      if (w === 'check') w = await showCheck(P('facebook'), t);
+      if (w === 'login' || w === 'check') { state.fbGroups = { status: w, list: [] }; return; }
+      const found = new Map();
+      for (let i = 0; i < 8; i++) {
+        const before = found.size;
+        for (const g of await evalIn(t, facebookGroupList).catch(() => [])) if (!found.has(g.url)) found.set(g.url, g);
+        if (i > 1 && found.size === before) break;
+        await humanScroll(t, 1, pace());
+      }
+      state.fbGroups = { status: found.size ? 'found' : 'none', list: [...found.values()].slice(0, 200) };
+      console.log(`Facebook groups found: ${found.size}.`);
+    } finally { await t.close().catch(() => {}); await formTab?.bringToFront().catch(() => {}); }
   }
   // A security check on a page the user can't see: the window comes up on that tab, the form
   // says what to do, and when it is done the form tab is shown again.
@@ -1771,11 +1893,11 @@ async function searchWithForm(opts) {
   console.log(`${await windowNote(opts)} It has its own profile (leadfinder/browser-profile); your everyday browser profile is not used.`);
   console.log('It opens on a form: choose there which platforms to search this time (one or several, logged in or not), the keywords and the date window.');
   console.log(`Platforms you choose that are not logged in get their login page, and you log in yourself. Then the window is minimized and it searches slowly. Waiting up to ${formMinutes} minutes for the form.`);
-  let result = null; let skipped = []; let timer; let goal = null;
+  let result = null; let skipped = []; let timer; let goal = null; let area = null;
   try {
     ({ browser, page: formTab } = await openWindow(opts, { quiet: true }));
     browser.on('disconnected', () => { cancelled = true; resolveChoice(null); });
-    work = await browser.newPage();
+    for (const t of await browser.pages()) if (t !== formTab) await t.close().catch(() => {}); // one tab: the form
     await formTab.goto(form.url, { waitUntil: 'domcontentloaded' }).catch(() => {});
     await setWindow(formTab, 'normal');
     await refreshLogins(true);
@@ -1792,7 +1914,7 @@ async function searchWithForm(opts) {
     }
     if (!c || cancelled) { state.phase = 'cancelled'; state.message = 'Cancelled. Nothing was searched.'; console.log('Cancelled in the form. Nothing was searched.'); await sleep(1500); return; }
     state.pace = c.pace; state.perPlatform = c.perPlatform; state.idleMinutes = c.idleMinutes;
-    console.log(`Chosen: search ${names(c.search)}; keywords: ${c.keywords.join(', ')}; last ${c.days} days; ${c.pace} pace; ${c.perPlatform} posts per platform, each stops after ${c.idleMinutes} minute${c.idleMinutes === 1 ? '' : 's'} without a new one.`);
+    console.log(`Chosen: search ${names(c.search)}; keywords: ${c.keywords.join(', ')}; last ${c.days} days; ${c.pace} pace; ${c.leadTarget ? `lead goal ${c.leadTarget} leads within ${c.maxHours} hour${c.maxHours === 1 ? '' : 's'} (rounds of up to ${GOAL_ROUND_POSTS} posts per platform)` : `${c.perPlatform} posts per platform`}, each stops after ${c.idleMinutes} minute${c.idleMinutes === 1 ? '' : 's'} without a new one${c.area ? `; area ${c.area} (${c.areaMode === 'only' ? 'only posts from there' : 'posts from there first'}${c.areaSearch ? ', also searched with the area added' : ''})` : ''}.`);
 
     // what the user asked to change for the future
     const toWeb = c.web.filter((p) => by[p] !== 'web' || !chosenCfg.includes(p));
@@ -1811,7 +1933,7 @@ async function searchWithForm(opts) {
       cur.sources.browser = [...new Set([...(cur.sources.browser ?? BROWSER_DEFAULT), ...c.search])];
       cur.sources.web = (cur.sources.web || []).filter((p) => !c.search.includes(p));
       writeJson(file, cur);
-      saveLastSearch({ platforms: c.search, notThisTime: c.notNow, leadTarget: c.leadTarget, maxHours: c.maxHours, keywords: c.keywords, days: c.days, pace: c.pace, perPlatform: c.perPlatform, idleMinutes: c.idleMinutes, comments: c.comments },
+      saveLastSearch({ platforms: c.search, notThisTime: c.notNow, leadTarget: c.leadTarget, maxHours: c.maxHours, area: c.area, areaMode: c.areaMode, areaSearch: c.areaSearch, keywords: c.keywords, days: c.days, pace: c.pace, perPlatform: c.perPlatform, idleMinutes: c.idleMinutes, comments: c.comments },
         { groups: c.search.includes('facebook') ? c.groups : null });
       console.log('Saved these choices; the next search starts from them.');
     }
@@ -1850,18 +1972,24 @@ async function searchWithForm(opts) {
 
     // the search, minimized
     const ready = c.search.filter((p) => !skipped.includes(p));
-    if (c.leadTarget) goal = { target: c.leadTarget, maxHours: c.maxHours, search: { platforms: ready, keywords: c.keywords, groups: c.groups, days: c.days, pace: c.pace, perPlatform: c.perPlatform, idleMinutes: c.idleMinutes, scrolls: state.scrolls } };
+    const perRound = c.leadTarget ? GOAL_ROUND_POSTS : c.perPlatform; // with a lead goal, the posts-per-platform number does not apply
+    if (c.leadTarget) goal = { target: c.leadTarget, maxHours: c.maxHours, startedAt: c.startedAt, search: { platforms: ready, keywords: c.keywords, groups: c.groups, days: c.days, pace: c.pace, perPlatform: perRound, idleMinutes: c.idleMinutes, scrolls: state.scrolls, area: c.area, areaSearch: c.areaSearch } };
+    area = c.area ? { place: c.area, mode: c.areaMode } : null;
+    const deadline = c.leadTarget ? Date.parse(c.startedAt) + c.maxHours * 3600000 : 0;
+    const searchKws = c.areaSearch ? withArea(c.keywords, c.area) : c.keywords;
     if (!ready.length) { state.phase = 'cancelled'; state.message = 'None of the chosen platforms is logged in, so nothing was searched.'; console.log(state.message); skippedNote(skipped); await sleep(1500); return; }
     const runOpts = { ...opts, restart: c.restart, 'accept-risk': c.acceptRisk || opts['accept-risk'] };
     const { sweepId, done } = doneSet(runOpts);
-    const jobs = jobsFor(ready, c.keywords, { ...cfg, facebookGroups: c.groups }, {}).filter((j) => !done.has(jobKey(j)));
+    const jobs = jobsFor(ready, searchKws, { ...cfg, facebookGroups: c.groups }, {}).filter((j) => !done.has(jobKey(j)));
     if (!jobs.length) {
       state.phase = 'done'; state.message = 'Every chosen search was already done in this sweep. Tick "Repeat searches already done in this sweep" to search again.';
       console.log('Every chosen search is already done for this sweep (the form has a "repeat" option). Next: rank.js ingest');
       await sleep(1500); return;
     }
-    console.log(`Searching ${names(ready)}: ${jobs.length} searches, about ${estimateMinutes(jobs.length, ready.length, state.scrolls, pace(), c.perPlatform, c.comments)} minutes, with the window minimized.`);
-    state.phase = 'search'; state.progress = { target: c.perPlatform, idleMinutes: c.idleMinutes, current: null, platforms: Object.fromEntries(ready.map((p) => [p, { found: 0, offTopic: 0, status: 'waiting' }])) };
+    console.log(`Searching ${names(ready)}: ${jobs.length} searches, about ${estimateMinutes(jobs.length, ready.length, state.scrolls, pace(), perRound, c.comments)} minutes${deadline ? ` (all rounds stop at ${new Date(deadline).toISOString().slice(11, 16)} UTC, the ${c.maxHours}-hour limit)` : ''}, with the window minimized.`);
+    state.goal = c.leadTarget ? { target: c.leadTarget, kept: 0, round: 1, until: new Date(deadline).toISOString() } : null;
+    state.phase = 'search'; state.progress = { target: perRound, idleMinutes: c.idleMinutes, current: null, platforms: Object.fromEntries(ready.map((p) => [p, { found: 0, offTopic: 0, status: 'waiting' }])) };
+    work = await browser.newPage(); // the search tab, from now on
     await work.bringToFront().catch(() => {});
     if (!opts['no-minimize']) await setWindow(work, 'minimized');
     const ui = {
@@ -1883,8 +2011,8 @@ async function searchWithForm(opts) {
         return answer;
       },
     };
-    result = await runJobs({ browser, page: work, jobs, days: c.days, scrolls: state.scrolls, pace: pace(), opts: runOpts, done, sweepId, skipped, ui,
-      target: c.perPlatform, idleMin: c.idleMinutes, terms: topicTerms(readConfig(), c.keywords), withComments: c.comments, cfg: readConfig() });
+    result = await runJobs({ browser, page: work, jobs, days: c.days, scrolls: state.scrolls, pace: pace(), opts: runOpts, done, sweepId, skipped, ui, deadline,
+      target: perRound, idleMin: c.idleMinutes, terms: topicTerms(readConfig(), c.keywords), withComments: c.comments, cfg: readConfig() });
     state.skipped = [...new Set(skipped)];
     state.phase = 'done'; state.lines = result.lines; state.review = opts['review-first'] ? 'agent' : 'none';
     const per = result.searched.map((p) => `${SITES[p].name} ${result.found[p]?.length || 0}`).join(', ');
@@ -1898,7 +2026,7 @@ async function searchWithForm(opts) {
     // without results (cancelled, or an error) the window closes; with them it stays for the pages
     if (!result && browser && isConnected(browser)) await closeWindow(browser, opts);
   }
-  if (result) await finishRun(result, [...new Set(skipped)], opts, browser, cancelled ? null : goal);
+  if (result) await finishRun(result, [...new Set(skipped)], opts, browser, cancelled ? null : goal, area);
 }
 
 /**
@@ -1913,7 +2041,7 @@ export async function goalRound(run, opts, { browser = null, pace: paceNow = nul
   const pace = paceNow || PACES[s.pace] || PACES.normal;
   const loginMinutes = Number(opts['login-timeout'] || 30);
   const state = { phase: 'search', business: cfg.business?.name || cfg.name || '', platforms: PLATFORMS.map((p) => ({ id: p, name: SITES[p].name })), review: run.review,
-    goal: { target: g.target, kept: leadCount(run), round }, progress: { target: s.perPlatform, idleMinutes: s.idleMinutes, current: null, platforms: {} },
+    goal: { target: g.target, kept: leadCount(run), round, until: new Date((Date.parse(g.startedAt) || Date.now()) + (g.maxHours || 4) * 3600000).toISOString() }, progress: { target: s.perPlatform, idleMinutes: s.idleMinutes, current: null, platforms: {} },
     wall: null, skipped: [], message: '', notice: null, paces: PACES, limits: {} };
   let cancelled = false; const skipReq = new Set();
   const form = await startForm(state, { onAction(a) { if (a?.type === 'cancel') cancelled = true; if (a?.type === 'skip' && SITES[a?.platform]) skipReq.add(a.platform); } });
@@ -1945,10 +2073,12 @@ export async function goalRound(run, opts, { browser = null, pace: paceNow = nul
   const known = new Set([...run.posts, ...(run.droppedItems?.posts || [])].flatMap((p) => [p.url, normaliseUrl(p.url)]).filter(Boolean));
   for (const u of readJson(path.join(DIR, 'off-topic.json'), {}).posts || []) known.add(u);
   console.log(`Round ${round} of the lead goal (${leadCount(run)} of ${g.target} leads so far): ${names(s.platforms)}, the same keywords, deeper.`);
-  let merged = { run: { ...run, goal: { ...g, rounds: round, lastNew: 0 } }, posts: [], leads: [] };
+  let merged = { run: { ...run, goal: { ...g, rounds: round, lastNew: 0, emptyRounds: (g.emptyRounds || 0) + 1 } }, posts: [], leads: [] };
   try {
-    const result = await runJobs({ browser, page: work, jobs: jobsFor(s.platforms, s.keywords, { ...cfg, facebookGroups: s.groups || [] }, {}), days: s.days, scrolls: s.scrolls || 4,
-      pace, opts, done: null, sweepId: null, skipped: [], ui, target: s.perPlatform, idleMin: s.idleMinutes, terms: topicTerms(cfg, s.keywords), withComments: true, cfg, known });
+    const deadline = (Date.parse(g.startedAt) || Date.now()) + (g.maxHours || 4) * 3600000;
+    const kws = s.areaSearch ? withArea(s.keywords, s.area) : s.keywords;
+    const result = await runJobs({ browser, page: work, jobs: jobsFor(s.platforms, kws, { ...cfg, facebookGroups: s.groups || [] }, {}), days: s.days, scrolls: s.scrolls || 4,
+      pace, opts, done: null, sweepId: null, skipped: [], ui, deadline, target: s.perPlatform, idleMin: s.idleMinutes, terms: topicTerms(cfg, s.keywords), withComments: true, cfg, known });
     merged = mergeRound(run, result, round);
     state.lines = result.lines;
     state.message = `Round ${round}: ${merged.posts.length} new post${merged.posts.length === 1 ? '' : 's'} and ${merged.leads.length} new possible lead${merged.leads.length === 1 ? '' : 's'}.`

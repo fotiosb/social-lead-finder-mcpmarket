@@ -390,3 +390,31 @@ test('firstChoice: the form remembers "Not this time" instead of falling back to
   assert.equal(cb.firstChoice('reddit', { pre: [], last, source: 'web', fromCommand: true }), 'web', 'platforms named on the command start fresh');
   assert.equal(cb.firstChoice('instagram', { pre: ['instagram'], last: {}, source: 'browser' }), 'skip', 'a risky platform needs its risk accepted');
 });
+
+test('facebookGroupList: the groups the user belongs to, by name and link, without Facebook\'s own pages', async () => {
+  const html = `<html><body>
+    <a href="/groups/feed/">Your feed</a><a href="/groups/discover/">Discover</a><a href="/groups/joins/">Your groups</a>
+    <a href="https://www.facebook.com/groups/leedshomeowners/">Leeds Home Owners</a>
+    <a href="https://www.facebook.com/groups/leedshomeowners/">View group</a>
+    <a href="/groups/123456789/"><span>Horsforth Community Noticeboard</span></a>
+    <a href="/groups/123456789/posts/55/">a post</a>
+  </body></html>`;
+  const got = await inPage('https://www.facebook.com/groups/joins/', html, cb.facebookGroupList);
+  assert.deepEqual(got, [
+    { url: 'https://www.facebook.com/groups/leedshomeowners/', name: 'Leeds Home Owners' },
+    { url: 'https://www.facebook.com/groups/123456789/', name: 'Horsforth Community Noticeboard' },
+  ]);
+});
+
+test('withArea: each keyword is also searched with the first place of the area', () => {
+  assert.deepEqual(cb.withArea(['kitchen fitter', 'kitchen fitter leeds'], 'Leeds, UK'), ['kitchen fitter', 'kitchen fitter leeds', 'kitchen fitter Leeds']);
+  assert.deepEqual(cb.withArea(['sinks'], ''), ['sinks']);
+});
+
+test('quote marks: Facebook, TikTok and Instagram search the bare words; the log shows one pair', () => {
+  assert.equal(cb.searchUrl('facebook', '"running shoes"'), 'https://www.facebook.com/search/posts/?q=running%20shoes');
+  assert.equal(cb.searchUrl('tiktok', '"running shoes"'), 'https://www.tiktok.com/search/video?q=running%20shoes');
+  assert.match(cb.searchUrl('quora', '"running shoes"'), /q=%22running%20shoes%22/, 'Quora keeps the exact phrase');
+  assert.equal(cb.quoted('"running shoes"'), '"running shoes"');
+  assert.equal(cb.quoted('sneakers'), '"sneakers"');
+});

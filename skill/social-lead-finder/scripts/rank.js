@@ -46,7 +46,7 @@ const SMALL = new Set([...STOP, 'a', 'an', 'to', 'of', 'in', 'on', 'at', 'by', '
   'should', 'would', 'could', 'can', 'do', 'does', 'did', 'this', 'that', 'these', 'those', 'much', 'many', 'some', 'any', 'as', 'so', 'than', 'their', 'they']);
 // A comment is a lead only when the commenter asks for something themselves: a recommendation, a
 // price, where to get it. Rhetorical questions and advice (most Quora answers) are not leads.
-export const ASKS = /\b(?:can|could) (?:any|some)one\b|\bdoes anyone\b|\banyone (?:know|recommend|got|have|used)\b|\brecommend(?:ation)?s?\b|\blooking for\b|\bneed (?:a|an|one|someone|help|to find)\b|\bhow much (?:did|does|do|would|was|is|are|for|to)\b|\bwhat (?:did|does|do|would) (?:it|that|this|yours|they) cost\b|\bwhere (?:did|can|do|could|would) (?:you|i|we)\b|\bwho (?:did|do|does|fitted|made|installed) (?:you|yours|your|it|this)\b|\b(?:quote|quotes|price|prices|pricing)\b|\bdm me\b|\binterested\b|\bwant (?:one|this|that|the same)\b/i;
+export const ASKS = /\b(?:can|could) (?:any|some)one\b|\bdoes anyone\b|\banyone (?:know|recommend|got|have|used)\b|\brecommend(?:ation)?s?\b|\blooking for\b|\bneed (?:a|an|one|someone|help|to find)\b|\bhow much (?:did|does|do|would|was|is|are|for|to)\b|\bwhat (?:did|does|do|would) (?:it|that|this|yours|they) cost\b|\bwhere (?:did|can|do|could|would) (?:you|i|we)\b|\bwho (?:did|do|does|fitted|made|installed) (?:you|yours|your|it|this)\b|\bdm me\b|\bwant (?:one|this|that|the same)\b/i;
 /**
  * A post asks for something itself when it uses the same words as a comment lead, or opens with a
  * question ("How much does a new kitchen installation cost in Oxfordshire?"). Such posts count as
@@ -55,7 +55,35 @@ export const ASKS = /\b(?:can|could) (?:any|some)one\b|\bdoes anyone\b|\banyone 
 export function postAsks(text) {
   const t = String(text || '').trim();
   const first = (t.split(/\n|(?<=[.!?])\s/)[0] || '').trim();
-  return ASKS.test(t.slice(0, 600)) || /\?$/.test(first);
+  return asksFor(t) || /\?$/.test(first);
+}
+
+// a comment showing interest in the subject: praise, a positive word, wanting it, "I was looking for"
+const INTEREST = /\b(?:love|loving|loved|lovely|like (?:these|this|them|it|that)|great|awesome|amazing|beautiful|gorgeous|stunning|nice|cool|cute|helpful|useful|informative|insightful|interesting|fascinating|inspiring|thanks|thank you|well done|good job|so good|perfect|obsessed|want (?:these|this|them|one|it|that)|need (?:these|this|them|one|it|that)|i want|i need|wish i had|must have|must-have|been looking|been wanting|i was looking|i'?m looking|i am looking|gonna (?:get|buy|try)|going to (?:get|buy|try)|will (?:get|buy|try)|on my (?:list|wishlist)|wishlist|saved this|saving this)\b/i;
+const INTEREST_EMOJI = /(?:\u{1F60D}|\u{1F929}|\u{1F525}|\u2764|\u{1F4AF}|\u{1F44F}|\u{1F44D}|\u{1F64C}|\u{1F63B}|\u{1F495}|\u{1F496}|\u{1F970})/u;
+const NEGATIVE = /\b(?:hate|terrible|awful|worst|scam|rubbish|garbage|overpriced|waste of money|not (?:great|good|nice|worth)|don'?t (?:like|love|buy)|never again)\b/i;
+
+// "We painted our living room last spring and it looked lovely": a story of their own, not interest in the post
+const OWN_STORY = /\b(?:we|our|ours)\b|\blast (?:year|month|week|spring|summer|autumn|fall|winter)\b|\b(?:years?|months?|weeks?) ago\b/i;
+
+/** True when a comment shows interest in the subject: it praises, says something positive or wants it. */
+export function showsInterest(text) {
+  const t = String(text || '').slice(0, 600);
+  if (NEGATIVE.test(t) || OWN_STORY.test(t)) return false;
+  return INTEREST.test(t) || INTEREST_EMOJI.test(t);
+}
+
+// "price", "quote", "interested": asking only in a short comment ("Price for that?") or inside a
+// question, not somewhere in a long answer that mentions prices
+const PRICEY = /\b(?:quote|quotes|price|prices|pricing|interested)\b/i;
+
+/** True when the text asks for something: a recommendation, a price, where to get it. */
+export function asksFor(text) {
+  const t = String(text || '').slice(0, 600);
+  if (ASKS.test(t)) return true;
+  if (!PRICEY.test(t)) return false;
+  if (t.trim().length <= 200) return true;
+  return t.split(/(?<=[.!?])\s+/).some((s) => /\?\s*$/.test(s) && PRICEY.test(s));
 }
 export const MAX_GAP = 2;
 const stem = (w) => (w.length > 5 ? w.replace(/(ies|es|s|ing|ed|ers|er)$/, '') : w);
@@ -99,10 +127,10 @@ function closeTogether(words, toks) {
   return true;
 }
 
-export function keywordHits(text, keywords) {
+export function keywordHits(text, keywords, { loose = false } = {}) {
   const t = String(text || '').toLowerCase();
   const words = t.match(/[\p{L}\p{N}]+/gu) || [];
-  const theme = themeWords(keywords);
+  const theme = loose ? [] : themeWords(keywords);
   const inTheme = (tok) => !theme.length || theme.includes(singular(tok)) || words.some((w) => theme.some((th) => sameWord(w, th)));
   return [...new Set((keywords || []).map((k) => String(k).toLowerCase().trim()).filter(Boolean))].filter((k) => {
     const toks = tokensOf(k);
@@ -116,10 +144,10 @@ export function keywordHits(text, keywords) {
 export const topicTerms = (cfg = {}, extra = []) => [...new Set([...extra, ...(cfg.keywords || []), ...(cfg.offerings || [])].map((k) => String(k).trim()).filter(Boolean))];
 
 /** Collectors keep a found post only when it has text and is about one of `terms` (keywordHits). */
-export function onTopic(item, terms) {
+export function onTopic(item, terms, { loose = false } = {}) {
   const text = String(item?.text || '').trim();
   if (!text) return false;
-  return keywordHits(text, terms).length > 0;
+  return keywordHits(text, terms, { loose }).length > 0;
 }
 
 /** Reply and view counts as numbers ("2", "1.2K", "No answer yet" and 2 all read the same). */
@@ -315,9 +343,12 @@ export function scoreItem(item, cfg, now = Date.now()) {
   const intent = matches(termRegex(cfg.intentPhrases), head);
   if (intent.length) { score += Math.min(intent.length, 2) * 2; reasons.push(`intent: ${intent.slice(0, 3).join(', ')}`); }
   if (item.signals?.includes('purchase-intent')) { score += 3; reasons.push('TikTok marks it as purchase intent'); }
+  // a comment that praises, says something positive, wants it or talks about the subject itself shows interest
+  const keen = isComment && (showsInterest(text) || keywordHits(text, [...(cfg.keywords || []), ...(cfg.offerings || [])]).length > 0);
+  if (keen) { score += 2; reasons.push(showsInterest(text) ? 'shows interest' : 'talks about the subject'); }
   const c = item.comments;
   const none = item.platform === 'quora' ? 'no answers yet' : 'no replies yet';
-  if (!q && !intent.length) { score -= 2; reasons.push('not a question'); }
+  if (!q && !intent.length && !keen) { score -= 2; reasons.push('not a question'); }
   else if (c === 0) { score += 3; reasons.push(none); }
   else if (c !== null && c <= 10) { score += c <= 3 ? 2 : 1; reasons.push(`${c} repl${c === 1 ? 'y' : 'ies'}`); }
   else if (c > 30) { score -= 1; reasons.push(`crowded thread (${c} replies)`); }

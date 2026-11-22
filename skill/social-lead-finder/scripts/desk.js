@@ -48,7 +48,7 @@ export function deskItems(run) {
 }
 
 /** The desk saved for this run (leadfinder/reply-desk.json), or a new one. */
-export function loadDesk(run, { ai = 'llama' } = {}) {
+export function loadDesk(run, { ai = 'agent' } = {}) {
   const d = readJson(deskFile(), null);
   if (d && d.runAt === run.at) return { ...d, agentWaiting: false, llama: { status: 'unknown' }, pull: null };
   return { runAt: run.at, selected: [], mode: null, ai, items: {}, current: null, agentWaiting: false, llama: { status: 'unknown' }, pull: null };
@@ -231,7 +231,7 @@ textarea{width:100%;min-height:200px;font:inherit;color:inherit;background:var(-
 .flags span{font-size:12px;background:var(--warnbg);color:var(--warn);border-radius:4px;padding:1px 6px;margin-right:4px}
 .msg{font-size:14px;margin:8px 0;padding:8px 12px;border-radius:8px;background:var(--sel)}
 .empty{color:var(--muted);padding:30px 0;text-align:center}
-.dropped{margin:30px 0 0;opacity:.85}.dropped summary{cursor:pointer;font-weight:600}.dropped .drop{padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
+.dropped{margin:30px 0 0}.dropped .drop button{font-size:12px;padding:2px 8px;margin-right:6px}.dropped summary{cursor:pointer;font-weight:600}.dropped .drop{padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
 .goal{font-weight:600}
 </style></head><body><div class="wrap" id="app"><p class="sub">Loading…</p></div><div class="bar" id="bar" hidden></div>
 <script>
@@ -251,29 +251,35 @@ function badge(id){var s=st(id);if(!s||s==='todo')return '';var w={ready:'draft 
 function nav(){var n=S.desk.selected.length;return '<nav>'+[['results','Search results ('+S.run.posts.length+')'],['leads','Leads in comments ('+S.run.leads.length+')'],['reply','Reply desk'+(n?' ('+n+')':'')]].map(function(v){return '<a href="?t='+T+'&view='+v[0]+'" class="'+(v[0]===VIEW?'on':'')+'">'+esc(v[1])+'</a>'}).join('')+'</nav>'}
 function groups(list){var g={};list.forEach(function(x){(g[x.platform]=g[x.platform]||[]).push(x)});return g}
 function itemHtml(x,kind){var u=link(x.url);
-  var meta=kind==='post'?[typeof x.comments==='number'?x.comments+(x.platform==='quora'?' answer':' repl')+(x.platform==='quora'?(x.comments===1?'':'s'):(x.comments===1?'y':'ies')):'',x.group||'',x.author?'by '+x.author:'',x.postedAt?String(x.postedAt).slice(0,10):'',x.foundVia?'“'+x.foundVia+'”':'',x.asks?'asks for something: a lead':''].filter(Boolean).join(' · ')
-    :[x.author||'someone',typeof x.score==='number'?'score '+x.score:'',x.postedAt?String(x.postedAt).slice(0,10):''].filter(Boolean).join(' · ');
+  var meta=kind==='post'?[typeof x.comments==='number'?x.comments+(x.platform==='quora'?' answer':' repl')+(x.platform==='quora'?(x.comments===1?'':'s'):(x.comments===1?'y':'ies')):'',x.group||'',x.author?'by '+x.author:'',x.postedAt?String(x.postedAt).slice(0,10):'',x.foundVia?'“'+x.foundVia+'”':'',x.asks?'asks for something: a lead':'',x.local?'names '+((S.run.area||{}).place||'your area'):''].filter(Boolean).join(' · ')
+    :[x.author||'someone',typeof x.score==='number'?'score '+x.score:'',x.postedAt?String(x.postedAt).slice(0,10):'',x.local?'names '+((S.run.area||{}).place||'your area'):''].filter(Boolean).join(' · ');
   return '<label class="item" data-row="'+esc(x.id)+'"><input type="checkbox" data-id="'+esc(x.id)+'"><div class="body">'
     +(kind==='post'?(u?'<a class="txt" href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(clip(x.text,400))+'</a>':'<span class="txt">'+esc(clip(x.text,400))+'</span>'):'<span class="txt">'+esc(clip(x.text,800))+'</span>')
     +'<div class="meta">'+esc(meta)+'<span data-badge="'+esc(x.id)+'"></span>'+((x.reasons||[]).length?' · '+esc(x.reasons.join(', ')):'')+'</div></div></label>'}
-function buildResults(){var dp=((S.run.dropped||{}).posts||[]).length,g=groups(S.run.posts),h=nav()+'<h1>Search results</h1><p class="sub">'+(S.run.review==='agent'?'What the search found, before your AI agent&#39;s check: ':'What the search found: ')+esc((S.run.lines||[]).join(' · '))+'</p>'+(dp?'<p class="sub">'+S.run.posts.length+' posts shown. Your AI agent dropped '+dp+' that were not really about your business (off-topic, too far away, or ads by sellers and other fitters).</p>':'')+(S.run.goalText?'<p class="sub goal">'+esc(S.run.goalText)+'</p>':'')+'<p class="sub">Tick the posts you want to answer, then choose below how the replies get written. You check and post every reply yourself.</p>';
+function buildResults(){var dp=((S.run.droppedItems||{}).posts||[]).filter(function(x){return x.why!=='area'}).length,g=groups(S.run.posts),h=nav()+'<h1>Search results</h1><p class="sub">'+(S.run.review==='agent'?'What the search found, before your AI agent&#39;s check: ':'What the search found: ')+esc((S.run.lines||[]).join(' · '))+'</p>'+(dp?'<p class="sub">'+S.run.posts.length+' posts shown. Your AI agent dropped '+dp+' that were not really about your business (off-topic, too far away, or ads by sellers and other fitters).</p>':'')+(S.run.goalText?'<p class="sub goal">'+esc(S.run.goalText)+(S.run.goalShort?' <button data-a="search-again">Search again</button> <span class="note">another round, with a new '+S.run.goalShort+'-hour limit from now</span>':'')+'</p>':'')+'<p class="sub">Tick the posts you want to answer, then choose below how the replies get written. You check and post every reply yourself.</p>';
   Object.keys(g).forEach(function(p){h+='<div class="sec"><h2>'+esc(LABELS[p]||p)+' <span class="note">'+g[p].length+' post'+(g[p].length===1?'':'s')+'</span></h2><label class="all"><input type="checkbox" data-all="'+esc(g[p].map(function(x){return x.id}).join(','))+'"> Select all on '+esc(LABELS[p]||p)+'</label></div>'+g[p].map(function(x){return itemHtml(x,'post')}).join('')});
   if(!S.run.posts.length)h+='<p class="empty">No posts left in this search.</p>';
   var di=(S.run.droppedItems||{}).posts||[];
-  if(di.length){var dg=groups(di);h+='<details class="dropped"><summary>Dropped by your AI agent: '+di.length+' post'+(di.length===1?'':'s')+' ('+Object.keys(dg).map(function(p){return esc(LABELS[p]||p)+' '+dg[p].length}).join(', ')+')</summary><p class="sub">Not really about your business: off-topic, too far away, or ads by sellers and other fitters. Shown so you can see what was left out.</p>'
-    +Object.keys(dg).map(function(p){return '<h2>'+esc(LABELS[p]||p)+' <span class="note">'+dg[p].length+' dropped</span></h2>'+dg[p].map(function(x){var t=esc(String(x.text||'(no text)').replace(/\s+/g,' ').slice(0,220));return '<div class="drop">'+(/^https?:\/\//.test(x.url||'')?'<a href="'+esc(x.url)+'" target="_blank" rel="noopener noreferrer">'+t+'</a>':t)+'</div>'}).join('')}).join('')+'</details>'}
+  if(di.length){var dg=groups(di);var na=di.filter(function(x){return x.why==='area'}).length;h+='<details class="dropped"><summary>Left out: '+di.length+' post'+(di.length===1?'':'s')+' ('+Object.keys(dg).map(function(p){return esc(LABELS[p]||p)+' '+dg[p].length}).join(', ')+')</summary><p class="sub">'+(di.length-na?(di.length-na)+' dropped by your AI agent as not really about your business: off-topic, too far away, or ads by sellers and other fitters. ':'')+(na?na+' not naming '+esc((S.run.area||{}).place||'your area')+'. ':'')+'Restore brings one back.</p>'
+    +Object.keys(dg).map(function(p){return '<h2>'+esc(LABELS[p]||p)+' <span class="note">'+dg[p].length+' dropped</span></h2>'+dg[p].map(dropHtml).join('')}).join('')+'</details>'}
   app.innerHTML=h}
+function dropHtml(x){var t=esc(String(x.text||'(no text)').replace(/\s+/g,' ').slice(0,220));
+  return '<div class="drop"><button data-restore="'+esc(x.id)+'" title="Bring it back">Restore</button> '+(/^https?:\/\//.test(x.url||'')?'<a href="'+esc(x.url)+'" target="_blank" rel="noopener noreferrer">'+t+'</a>':t)
+    +' <span class="note">'+(x.why==='area'?'does not name '+esc((S.run.area||{}).place||'your area'):'dropped by your AI agent')+'</span></div>'}
 function buildLeads(){var byPost={};S.run.leads.forEach(function(l){(byPost[l.postId]=byPost[l.postId]||[]).push(l)});
   var posts=S.run.posts.filter(function(p){return byPost[p.id]}),g=groups(posts);
   var dl=((S.run.dropped||{}).leads||[]).length,cf=S.run.commentsFound;
-  var h=nav()+'<h1>Leads in comments</h1><p class="sub">'+S.run.leads.length+' potential lead'+(S.run.leads.length===1?'':'s')+' in the comments of '+posts.length+' post'+(posts.length===1?'':'s')+'. Comments were read on '+(S.run.commentsRead||0)+' posts'+(typeof cf==='number'?' ('+cf+' comments in all)':'')+'.'+(dl?' Your AI agent dropped '+dl+' that were not really about your business.':'')+'</p><p class="sub">A comment counts as a lead when the person asks for something: a price, a recommendation, where to get it. Tick the ones you want to answer; each post folds open and shut.</p>';
+  var h=nav()+'<h1>Leads in comments</h1><p class="sub">'+S.run.leads.length+' potential lead'+(S.run.leads.length===1?'':'s')+' in the comments of '+posts.length+' post'+(posts.length===1?'':'s')+'. Comments were read on '+(S.run.commentsRead||0)+' posts'+(typeof cf==='number'?' ('+cf+' comments in all)':'')+'.'+(dl?' '+dl+' dropped (listed at the bottom).':'')+(function(){var a=S.run.posts.filter(function(p){return p.asks}).length;return a?' Also counted as leads: <b>'+a+' post'+(a===1?'':'s')+' asking for something</b> themselves, on the Search results page (marked “asks for something”).':''})()+(S.run.goalText?'</p><p class="sub goal">'+esc(S.run.goalText):'')+'</p><p class="sub">A comment counts as a lead when the person asks for something: a price, a recommendation, where to get it. Tick the ones you want to answer; each post folds open and shut.</p>';
   if(posts.length)h+='<div class="row"><button data-fold="1">Open all</button><button data-fold="0">Close all</button></div>';
   Object.keys(g).forEach(function(p){var ids=[];g[p].forEach(function(x){byPost[x.id].forEach(function(l){ids.push(l.id)})});
     h+='<div class="sec"><h2>'+esc(LABELS[p]||p)+' <span class="note">'+ids.length+' lead'+(ids.length===1?'':'s')+'</span></h2><label class="all"><input type="checkbox" data-all="'+esc(ids.join(','))+'"> Select all on '+esc(LABELS[p]||p)+'</label></div>';
     g[p].forEach(function(x){var ls=byPost[x.id],u=link(x.url);
       h+='<details class="post"><summary><input type="checkbox" title="Select all leads under this post" data-all="'+esc(ls.map(function(l){return l.id}).join(','))+'"><span><span class="chip">'+ls.length+' lead'+(ls.length===1?'':'s')+'</span>'+esc(clip(x.text,180))+'</span></summary><div class="in">'
         +(u?'<p class="note"><a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">Open the post</a></p>':'')+ls.map(function(l){return itemHtml(l,'comment')}).join('')+'</div></details>'})});
-  if(!posts.length)h+='<p class="empty">No potential leads in the comments this time.</p>';app.innerHTML=h}
+  if(!posts.length)h+='<p class="empty">No potential leads in the comments this time.</p>';
+  var dli=((S.run.droppedItems||{}).leads||[]);
+  if(dli.length)h+='<details class="dropped"><summary>Dropped: '+dli.length+' lead'+(dli.length===1?'':'s')+'</summary><p class="sub">Restore brings one back when its post is still in the results.</p>'+dli.map(dropHtml).join('')+'</details>';
+  app.innerHTML=h}
 function syncChecks(){var s=sel();
   app.querySelectorAll('input[data-id]').forEach(function(c){c.checked=s.has(c.dataset.id);c.closest('.item').classList.toggle('sel',c.checked)});
   app.querySelectorAll('input[data-all]').forEach(function(c){var ids=c.dataset.all.split(',').filter(Boolean),n=ids.filter(function(i){return s.has(i)}).length;c.checked=!!ids.length&&n===ids.length;c.indeterminate=n>0&&n<ids.length});
@@ -282,12 +288,12 @@ function llamaLine(){var l=S.desk.llama||{},p=S.desk.pull;
   if(p&&!p.done)return p.error?'<span class="note">Download stopped: '+esc(p.error)+'</span> <button data-a="llama-pull">Try again</button>':'<span class="note">Downloading '+esc(l.model||'the model')+'… '+(p.pct!=null?p.pct+'%':esc(p.status||''))+'</span>';
   if(l.status==='ready')return '<span class="note">ready on this computer</span>';
   if(l.status==='no-model')return '<span class="note">needs a one-time download (about 4.9 GB)</span> <button data-a="llama-pull">Download '+esc(l.model||'')+'</button>';
-  if(l.status==='not-running')return '<span class="note">needs Ollama (free): <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">get Ollama</a>, install it, then</span> <button data-a="llama-check">Check again</button>';
+  if(l.status==='not-running')return '<span class="note">needs Ollama (free): <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">get Ollama</a>, install it, then</span> <button data-a="llama-check">Look for Ollama again</button>'+(l.checkedAt?' <span class="note">not found at '+new Date(l.checkedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})+'</span>':'');
   return '<span class="note">checking…</span>'}
 function renderBar(){if(VIEW==='reply'){bar.hidden=true;return}
-  var n=S.desk.selected.length,ai=S.desk.ai||'llama';bar.hidden=false;
+  var n=S.desk.selected.length,ai=S.desk.ai||'agent';bar.hidden=false;
   bar.innerHTML='<div class="in"><span class="count">'+n+' selected</span>'
-    +'<div class="ai"><label><input type="radio" name="ai" value="llama"'+(ai==='llama'?' checked':'')+'> Llama 3.1 8B, free, on this computer — '+llamaLine()+'</label>'
+    +'<div class="ai"><label><input type="radio" name="ai" value="llama"'+(ai==='llama'?' checked':'')+'> Llama 3.1 8B, free, on this computer'+(ai==='llama'?' — '+llamaLine():'')+'</label>'
     +'<label><input type="radio" name="ai" value="agent"'+(ai==='agent'?' checked':'')+'> My own AI agent (the one running Social Lead Finder)</label></div>'
     +'<div class="acts"><button data-start="manual"'+(n?'':' disabled')+'>Write the replies myself</button>'
     +'<button class="primary" data-start="ai"'+(n&&(ai==='agent'||(S.desk.llama||{}).status==='ready')?'':' disabled')+'>Fill in the replies with AI</button></div></div>';
@@ -336,11 +342,12 @@ function renderDraftButtons(d){var b=document.getElementById('drafts');if(!b)ret
 function count(){var t=document.getElementById('reply'),c=document.getElementById('count');if(!t||!c)return;var w=t.value.trim()?t.value.trim().split(/\s+/).length:0;var x=S.items[current()]||{},lim={x:280,tiktok:150}[x.platform];c.textContent=w+' words · '+t.value.length+' characters'+(lim?' (limit '+lim+')':'')}
 function wire(){
   app.onclick=function(e){var a=e.target.closest('[data-a]');if(a){e.preventDefault();act({type:a.dataset.a});return}
+    var rs=e.target.closest('[data-restore]');if(rs){e.preventDefault();rs.disabled=true;act({type:'restore',id:rs.dataset.restore});return}
     var f=e.target.closest('[data-fold]');if(f){app.querySelectorAll('details.post').forEach(function(d){d.open=f.dataset.fold==='1'});return}
     var o=e.target.closest('[data-open]');if(o){open(o.dataset.open)}};
   app.onchange=function(e){var c=e.target;if(c.dataset.id)act({type:'select',ids:[c.dataset.id],on:c.checked});else if(c.dataset.all)act({type:'select',ids:c.dataset.all.split(','),on:c.checked})};
   bar.onclick=function(e){var a=e.target.closest('[data-a]');if(a){e.preventDefault();act({type:a.dataset.a});return}
-    var s=e.target.closest('[data-start]');if(!s)return;var mode=s.dataset.start==='manual'?'manual':(S.desk.ai||'llama');
+    var s=e.target.closest('[data-start]');if(!s)return;var mode=s.dataset.start==='manual'?'manual':(S.desk.ai||'agent');
     act({type:'start',mode:mode}).then(function(r){if(r&&r.ok)location.href='?t='+T+'&view=reply'})}}
 function render(){if(VIEW==='reply'){if(!built){built=true;renderReply()}else{renderList();renderEditor(false)}}
   else{if(!built){built=true;VIEW==='leads'?buildLeads():buildResults()}syncChecks()}renderBar()}

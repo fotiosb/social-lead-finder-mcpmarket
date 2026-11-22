@@ -219,7 +219,8 @@ test('lead goal: where it stands, and why it stops', () => {
   assert.equal(s.open, true);
   assert.match(s.text, /Lead goal: 2 of 3 leads kept after your AI agent's check \(1 asking post, 1 in comments\), after 1 round\./);
   assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(4) } }).why, 'time');
-  assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(1), rounds: 3, lastNew: 0 } }).why, 'exhausted');
+  assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(1), rounds: 3, lastNew: 0, emptyRounds: 1 } }).why, null, 'one round with nothing new: it searches again while there is time');
+  assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(1), rounds: 3, lastNew: 0, emptyRounds: 2 } }).why, 'exhausted');
   assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(1), stopped: true } }).why, 'stopped');
   assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(1), rounds: review.GOAL_MAX_ROUNDS } }).why, 'rounds');
 });
@@ -233,7 +234,7 @@ test('results page: what the AI agent dropped is listed per platform, folded', (
     assert.equal(run.droppedItems.posts[0].text, 'Landlord asks about a new roof or kitchen cost');
     review.writeReports(run);
     const html = fs.readFileSync(path.join(ws.lf, 'results.html'), 'utf8');
-    assert.match(html, /<details class="dropped"><summary>Dropped by your AI agent: 1 post \(Reddit 1\)/);
+    assert.match(html, /<details class="dropped"><summary>Left out: 1 post \(Reddit 1\)/);
     assert.match(html, /Landlord asks about a new roof/);
   } finally { process.chdir(cwd); ws.cleanup(); }
 });
@@ -266,4 +267,51 @@ test('asking posts count as leads; the AI agent can correct which posts ask', ()
   const fixed = review.markAsking(run, ['p2'], ['p1']);
   assert.deepEqual(fixed.posts.map((p) => !!p.asks), [false, true]);
   assert.throws(() => review.markAsking(run, ['p9']), /Unknown post id/);
+});
+
+test('area: posts naming it are marked; "only my area" leaves the others out, and Restore brings one back', () => {
+  const ws = workspace({ withRaw: false });
+  const cwd = process.cwd();
+  try {
+    process.chdir(ws.dir);
+    assert.equal(review.namesArea('Kitchen fitter in leeds?', 'Leeds, UK'), true);
+    assert.equal(review.namesArea('Moving to the UK soon', 'Leeds, UK'), true);
+    assert.equal(review.namesArea('Contact us today', 'Leeds, US'), false, 'short codes count only in capitals');
+    const first = review.makeRun(RESULT, { area: { place: 'Leeds', mode: 'first' } });
+    assert.deepEqual(first.posts.map((p) => !!p.local), [true, false], 'marked, nothing left out');
+    assert.equal(first.leads.every((l) => l.local), true, 'leads on a post naming the area count as local');
+    const only = review.makeRun(RESULT, { review: 'agent', area: { place: 'Leeds', mode: 'only' } });
+    assert.deepEqual(only.posts.map((p) => p.id), ['p1']);
+    assert.deepEqual(only.droppedItems.posts.map((p) => [p.id, p.why]), [['p2', 'area']]);
+    const lines = []; review.runListing(only, (l) => lines.push(l));
+    assert.match(lines.join('\n'), /LEFT OUT, NOT NAMING LEEDS \(1;[\s\S]*p2 \[Reddit\] Landlord/);
+    const back = review.restoreInRun(only, ['p2']);
+    assert.deepEqual(back.posts.map((p) => p.id), ['p1', 'p2']);
+    assert.equal(back.posts[1].local, true, 'brought back as from the area');
+    assert.equal(back.droppedItems.posts.length, 0);
+    // an agent drop comes back too, and leaves off-topic.json so ranking shows it again
+    const dropped = review.dropFromRun(review.makeRun(RESULT, { review: 'agent' }), ['p2']);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(ws.lf, 'off-topic.json'), 'utf8')).posts.length, 1);
+    const again = review.restoreInRun(dropped, ['p2']);
+    assert.deepEqual(again.posts.map((p) => p.id), ['p1', 'p2']);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(ws.lf, 'off-topic.json'), 'utf8')).posts.length, 0);
+    assert.throws(() => review.restoreInRun(again, ['p1']), /Not among the dropped/);
+  } finally { process.chdir(cwd); ws.cleanup(); }
+});
+
+test('lead goal wording: reached says so plainly', () => {
+  const run = review.makeRun(RESULT, { review: 'agent', goal: { target: 2, maxHours: 3, startedAt: new Date().toISOString(), search: {} } });
+  assert.match(review.goalStatus(run).text, /^Lead goal reached: 3 leads kept after your AI agent's check, goal 2 \(1 asking post, 2 in comments\), after 1 round\.$/);
+});
+
+test('search again: the goal gets a new time window and counts rounds afresh', () => {
+  const old = new Date(Date.now() - 3 * 3600e3).toISOString();
+  const run = review.makeRun(RESULT, { review: 'agent', goal: { target: 50, maxHours: 1, startedAt: old, search: {} } });
+  const stale = { ...run, goal: { ...run.goal, startedAt: old, rounds: 12 } };
+  assert.equal(review.goalStatus(stale).why, 'time');
+  const again = review.restartGoal(stale);
+  assert.equal(review.goalStatus(again).open, true);
+  assert.equal(again.goal.awaiting, true);
+  assert.equal(again.goal.roundBase, 12);
+  assert.throws(() => review.restartGoal(review.makeRun(RESULT)), /no lead goal/);
 });

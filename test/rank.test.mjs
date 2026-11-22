@@ -246,3 +246,25 @@ test('keywordHits: "kitchen fitter" is not "fitted kitchen" (a person who does i
   assert.deepEqual(rank.keywordHits('Our kitchen fitting went well', k), []);
   assert.deepEqual(rank.keywordHits('Any good kitchen fitters near Leeds?', k), ['kitchen fitter']);
 });
+
+test('asksFor: "price" or "quote" asks only in a short comment or inside a question', () => {
+  const long = 'Functionality should be considered in your renovation. Check the plumbing, electrics and ventilation. Storage matters too. Compare prices from several fitters before you decide, and think about lighting.';
+  assert.equal(rank.asksFor('Price for that ?'), true);
+  assert.equal(rank.asksFor(long), false, 'advice that mentions prices');
+  assert.equal(rank.asksFor(`${long} What prices did you get?`), true, 'a question about prices');
+  assert.equal(rank.asksFor('Can anyone recommend a fitter?'), true);
+});
+
+test('interest: praise, a positive word or wanting it counts; complaints and their own stories do not', () => {
+  assert.equal(rank.showsInterest('Really helpful roundup! I was looking for lightweight running shoes'), true);
+  assert.equal(rank.showsInterest('Love these 😍'), true);
+  assert.equal(rank.showsInterest('I need these in size 9'), true);
+  assert.equal(rank.showsInterest('These are overpriced garbage'), false);
+  assert.equal(rank.showsInterest('We painted our living room last spring and it looked lovely.'), false);
+});
+
+test('one-word keywords: on their own when the AI agent checks, with the shared word otherwise', () => {
+  const kws = ['running shoes', 'sneakers', 'sports shoes'];
+  assert.deepEqual(rank.keywordHits('Best sneakers for running?', kws), [], 'strict: needs "shoes"');
+  assert.deepEqual(rank.keywordHits('Best sneakers for running?', kws, { loose: true }), ['sneakers']);
+});

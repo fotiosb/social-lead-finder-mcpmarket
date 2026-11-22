@@ -86,7 +86,8 @@ test('ingest: every platform parsed; Instagram/TikTok leads come from comments',
     assert.ok(tina.reasons.includes('TikTok marks it as purchase intent'));
     assert.ok(tina.reasons.some((r) => /keywords: lip filler \(with the post\)/.test(r)));
     assert.ok(!tt.some((i) => i.author === 'lipdiary'), "creator's own reply dropped");
-    assert.ok(!q.items.some((i) => i.text === 'you look amazing' && i.score >= 4), 'reaction is not a lead');
+    const praise = q.items.find((i) => i.text === 'you look amazing');
+    assert.ok(praise?.reasons.includes('shows interest'), 'praise shows interest, so it counts as a lead');
 
     const ig = by('instagram');
     assert.equal(ig.length, 1, JSON.stringify(ig.map((i) => [i.author, i.text])));

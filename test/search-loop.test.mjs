@@ -48,19 +48,19 @@ const QUESTION = `<!doctype html><html><body>
     <div class="spacing_log_answer_content">We painted our living room last spring and it looked lovely.</div></div>
   </body></html>`;
 
-async function runWith(html, { target, idleMin = 10, keywords = ['new kitchen cost', 'kitchen fitter'], withComments = false, known = null }) {
+async function runWith(html, { target, idleMin = 10, keywords = ['new kitchen cost', 'kitchen fitter'], withComments = false, known = null, pageFor = null, ui = null, deadline = 0 }) {
   const pp = require('puppeteer-core');
   const browser = await pp.launch({ headless: true, executablePath: exe, defaultViewport: { width: 1000, height: 700 } });
   try {
     const page = await browser.newPage();
     await page.setRequestInterception(true);
-    const body = (u) => (/\/search\?/.test(u) ? html : new URL(u).pathname.length > 1 ? QUESTION : '<html><body>home</body></html>');
+    const body = (u) => (/\/search\?/.test(u) ? (pageFor ? pageFor(u) : html) : new URL(u).pathname.length > 1 ? QUESTION : '<html><body>home</body></html>');
     page.on('request', (r) => (r.isNavigationRequest() ? r.respond({ status: 200, contentType: 'text/html', body: body(r.url()) }) : r.abort()));
     const jobs = keywords.map((kw) => ({ p: 'quora', kw, group: null }));
     const log = console.log; console.log = () => {};
     try {
       return await cb.runJobs({ browser, page, jobs, days: 30, scrolls: 1, pace: FAST, opts: {}, done: new Set(), sweepId: 'test', skipped: [], target, idleMin, terms: keywords,
-        withComments, cfg: { keywords, offerings: ['kitchen fitting'], minScore: 4 }, known });
+        withComments, cfg: { keywords, offerings: ['kitchen fitting'], minScore: 4 }, known, ui, deadline });
     } finally { console.log = log; }
   } finally { await browser.close(); }
 }
@@ -163,4 +163,22 @@ test('lead goal: a round shows its progress on the form tab, searches in a new t
   assert.ok(out.leads.length >= 1 && out.leads.every((l) => /^c\d+$/.test(l.id) && out.posts.some((p) => p.id === l.postId)), 'comment leads of the new posts, with ids');
   assert.equal(out.run.goal.rounds, 2);
   assert.ok(seen.some((t) => /Lead goal: 4 of 5 leads/.test(t)), 'the progress page shows the goal (the four questions found so far ask: they count)');
+});
+
+test('time limit: a search past its deadline stops and says why', skipNoBrowser, async () => {
+  const r = await runWith(searchPage({ first: 5 }), { target: 10, deadline: Date.now() - 1000 });
+  assert.equal(r.total, 0);
+  assert.match(r.lines.join(' | '), /Quora: not searched \(the time limit was reached\)/);
+});
+
+test('verification check: once completed, the keywords that found nothing before it are searched again', skipNoBrowser, async () => {
+  // the first keyword's results are hidden (the check had not been spotted yet); the second shows the check
+  let n = 0; let cleared = false;
+  const CHECK = '<html><head><title>Just a moment...</title></head><body>Verify you are human</body></html>';
+  const pageFor = () => { n++; if (cleared) return searchPage({ first: 3 }); return n === 1 ? '<html><body>loading</body></html>' : CHECK; };
+  const ui = { stopped: () => false, skipped: () => false, async wall(p, kind) { assert.equal(kind, 'check'); cleared = true; return 'retry'; } };
+  const r = await runWith(null, { target: 20, keywords: ['new kitchen cost', 'kitchen fitter'], pageFor, ui });
+  const items = saved(r);
+  assert.ok(items.some((i) => i.foundVia === 'new kitchen cost'), 'the first keyword was searched again after the check');
+  assert.ok(items.some((i) => i.foundVia === 'kitchen fitter'));
 });
