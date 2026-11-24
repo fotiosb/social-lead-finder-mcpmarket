@@ -32,7 +32,7 @@
 //                                   [--platforms a,b] pre-ticks; [--form-timeout 30] [--login-timeout 30] minutes
 //   node collect-browser.js search --no-form  runs straight from the options (fallback):
 //                                   [--platforms a,b] [--skip a,b] [--logged-in-only] [--keywords "a,b"] [--days N]
-//                                   [--max-keywords 5] [--scrolls 4] [--pace normal|slow] [--wait-for-login M]
+//                                   [--max-keywords 5] [--scrolls 4] [--pace normal|slow|slowest] [--wait-for-login M]
 //                                   [--per-platform 25 (1-500)] [--idle-minutes 10 (1-60)] [--no-comments | --comments]
 //   search, either way: [--no-comments] skips reading the comments of each post found. At the end it
 //                                   lists the posts and comment leads (ids p1.., c1..), saves them in
@@ -89,12 +89,15 @@ export const SITES = {
 };
 
 // ---------------------------------------------------------------- pace ----
-// Seconds. Everything is randomised inside these ranges; 'slow' stretches them.
+// Seconds. Everything is randomised inside these ranges; 'slow' and 'slowest' stretch them.
+// The form calls them Normal (Human Like), Slower (Safer) and Slowest (Safest).
 export const PACES = {
   normal: { load: [4, 8], scroll: [2.5, 6], read: [8, 16], readChance: 0.2, between: [25, 70], platform: [40, 90] },
   slow: { load: [6, 12], scroll: [4, 9], read: [12, 25], readChance: 0.3, between: [50, 120], platform: [70, 150] },
+  slowest: { load: [9, 18], scroll: [6, 13], read: [18, 35], readChance: 0.4, between: [100, 220], platform: [150, 300] },
   quick: { load: [3, 5], scroll: [1.5, 3], read: [3, 6], readChance: 0.1, between: [6, 12], platform: [8, 15] }, // for testing
 };
+export const PACE_NAMES = { normal: 'Normal (Human Like)', slow: 'Slower (Safer)', slowest: 'Slowest (Safest)', quick: 'quick (testing)' };
 const rand = ([a, b]) => a + Math.random() * (b - a);
 const wait = (range) => sleep(rand(range) * 1000);
 const avg = ([a, b]) => (a + b) / 2;
@@ -137,6 +140,21 @@ async function openComments(page, p) {
   if (!btn) return;
   await btn.click().catch(() => evalIn(page, (sel) => document.querySelector(sel)?.click(), spec.open));
   await page.waitForSelector(spec.item, { timeout: 8000 }).catch(() => {});
+}
+
+/**
+ * When a post that has replies gives no comments: what the page showed instead (read in the page).
+ * login: the page asks to log in to see or post comments; panel: the comment list is there but empty;
+ * button: the comments button is there (the panel did not open). Recorded in the raw file and the log.
+ */
+export function emptyCommentsReason(spec) {
+  const text = (document.body?.innerText || '').slice(0, 20000);
+  const login = /log ?in to (?:see|view|read|comment|join|post)|sign up (?:to|for) (?:see|view)|log in to tiktok/i.test(text)
+    || !!document.querySelector('[data-e2e="login-modal"], #loginContainer, [data-e2e="comment-login"]');
+  if (login) return 'login';
+  if (spec && document.querySelector(spec.item)) return 'panel';
+  if (spec && document.querySelector(spec.open)) return 'button';
+  return 'nothing';
 }
 
 /** Scrolls through a post's comments like a person: inside the comment panel where there is one. */
@@ -1104,7 +1122,7 @@ async function searchOne({ browser, page, j, days, scrolls, pace, opts, ui, plat
         if (plat.known && (plat.known.has(raw.url) || plat.known.has(normaliseUrl(raw.url)))) continue; // found in an earlier round
         // older than the date window: not counted (Facebook's search has no date filter)
         const when = Date.parse(parseWhen(raw.postedAt) || '');
-        if (when && Date.now() - when > days * 86400000) { plat.off.add(raw.url); j.result.old = (j.result.old || 0) + 1; continue; }
+        if (when && Date.now() - when > days * 86400000) { plat.off.add(raw.url); plat.old.add(raw.url); j.result.old = (j.result.old || 0) + 1; continue; }
         const it = tidyCounts({ ...raw, foundVia: j.kw, ...(j.group ? { groupUrl: j.group } : {}) });
         if (!onTopic(it, terms, { loose: !!opts?.['review-first'] })) { plat.off.add(raw.url); j.result.off++; continue; }
         plat.found.set(raw.url, it); added++;
@@ -1188,7 +1206,8 @@ export async function readComments({ browser, page, p, posts, pace, opts, ui, on
       const comments = [...cap.items, ...fromDom]
         .filter((c) => c?.text && c.text.trim() !== own && c.url !== post.url && !seen.has(c.text) && seen.add(c.text))
         .map((c) => ({ ...c, comments: tidyCounts(c).comments }));
-      read.push({ post, comments });
+      const empty = !comments.length && post.comments !== 0 && COMMENT_PANEL[p] ? await evalIn(page, emptyCommentsReason, COMMENT_PANEL[p]).catch(() => 'unknown') : null;
+      read.push(empty ? { post, comments, empty } : { post, comments });
     } catch (e) {
       if (!isConnected(browser)) throw new Error('The Social Lead Finder window was closed. Run the command again to reopen it and continue.');
       if (page.isClosed()) { page = await browser.newPage(); await page.bringToFront().catch(() => {}); if (!opts['no-minimize']) await setWindow(page, 'minimized'); }
@@ -1197,6 +1216,16 @@ export async function readComments({ browser, page, p, posts, pace, opts, ui, on
     onEach?.(read.length, todo.length);
   }
   return { page, read, todo: todo.length };
+}
+
+/** The log's note on posts with replies whose comments did not show, e.g. "; 5 showed none (TikTok asked to log in to see them)". */
+export function emptyNote(p, read) {
+  const e = read.filter((x) => x.empty);
+  if (!e.length) return '';
+  const by = (w) => e.filter((x) => x.empty === w).length;
+  const why = by('login') ? `${SITES[p].name} asked to log in to see them${by('login') < e.length ? ` on ${by('login')}` : ''}; logging in to ${SITES[p].name} usually shows them`
+    : by('button') ? 'the comments panel did not open' : by('panel') ? 'the comments panel stayed empty' : 'no comments on the page';
+  return `; ${e.length} post${e.length === 1 ? '' : 's'} with replies showed none (${why})`;
 }
 
 /**
@@ -1216,9 +1245,9 @@ export async function runJobs({ browser, page, jobs, days, scrolls, pace, opts, 
   ui = { ...(userUi || {}), stopped: () => userStopped() || timeUp() };
   const skipNow = new Set(skipped);
   const order = [...new Set(jobs.map((j) => j.p))];
-  const plats = Object.fromEntries(order.map((p) => [p, { found: new Map(), off: new Set(), known, lastNew: 0, onNew: () => {}, status: 'waiting', target }]));
+  const plats = Object.fromEntries(order.map((p) => [p, { found: new Map(), off: new Set(), old: new Set(), known, lastNew: 0, onNew: () => {}, status: 'waiting', target }]));
   const saved = []; let current = null;
-  const progress = () => Object.fromEntries(order.map((p) => [p, { found: plats[p].found.size, offTopic: plats[p].off.size, status: plats[p].status,
+  const progress = () => Object.fromEntries(order.map((p) => [p, { found: plats[p].found.size, offTopic: plats[p].off.size - plats[p].old.size, tooOld: plats[p].old.size, status: plats[p].status,
     commentsRead: plats[p].commentsRead || 0, commentsTodo: plats[p].commentsTodo || 0, leads: plats[p].leads?.length || 0 }]));
   const tell = () => ui?.progress?.({ target, idleMinutes: idleMin, current, platforms: progress() });
   const saveP = (p) => {
@@ -1261,7 +1290,7 @@ export async function runJobs({ browser, page, jobs, days, scrolls, pace, opts, 
         why = await one();
         if (why === 'tab-closed') why = 'end';
       }
-      console.log(`  ${quoted(j.kw)}${j.group ? ` in ${j.group}` : ''}${j.again ? ' (again, after the check)' : ''}: ${j.result.fresh} posts${j.result.off ? ` (${j.result.off} off-topic dropped)` : ''}`);
+      console.log(`  ${quoted(j.kw)}${j.group ? ` in ${j.group}` : ''}${j.again ? ' (again, after the check)' : ''}: ${j.result.fresh} posts${j.result.off || j.result.old ? ` (${[j.result.off ? `${j.result.off} off-topic` : '', j.result.old ? `${j.result.old} older than ${days} days` : ''].filter(Boolean).join(', ')} dropped)` : ''}`);
       if (cleared) {
         cleared = false;
         const again = queue.slice(0, k).filter((e) => !e.again && e.result?.fresh === 0 && !queue.some((q) => q.again && q.kw === e.kw && q.group === e.group))
@@ -1281,7 +1310,8 @@ export async function runJobs({ browser, page, jobs, days, scrolls, pace, opts, 
       if (why === 'stopped' && timeUp() && !userStopped()) why = 'time';
       plat.status = { enough: 'target', idle: 'idle', stopped: 'stopped', time: 'time' }[why] || 'end';
       const said = { target: `reached ${target}`, idle: `stopped: no new post for ${idleMin} minute${idleMin === 1 ? '' : 's'}`, end: 'no more results for these keywords', stopped: 'stopped by you', time: 'stopped: the time limit was reached' }[plat.status];
-      lines.push(`${SITES[p].name}: ${plat.found.size} of ${target} posts (${said})${plat.off.size ? `; ${plat.off.size} off-topic dropped` : ''}`);
+      const offN = plat.off.size - plat.old.size;
+      lines.push(`${SITES[p].name}: ${plat.found.size} of ${target} posts (${said})${offN ? `; ${offN} off-topic dropped` : ''}${plat.old.size ? `; ${plat.old.size} older than ${days} days dropped` : ''}`);
       console.log(`  ${lines.at(-1)}`);
     }
     saveP(p);
@@ -1298,10 +1328,10 @@ export async function runJobs({ browser, page, jobs, days, scrolls, pace, opts, 
       plat.leads = r.read.flatMap(({ post, comments }) => commentLeads(p, post, comments, cfg).map((c) => ({ platform: p, post, comment: c })));
       if (r.read.length) {
         saved.push(saveRaw(`${p}-comments-browser`, { source: 'collect-browser', platform: p, collectedAt: new Date().toISOString(),
-          posts: r.read.map(({ post, comments }) => ({ commentsOf: { url: post.url, text: String(post.text || '').slice(0, 600), author: post.author || null }, response: { comments } })) }));
+          posts: r.read.map(({ post, comments, empty }) => ({ commentsOf: { url: post.url, text: String(post.text || '').slice(0, 600), author: post.author || null }, response: { comments }, ...(empty ? { empty } : {}) })) }));
       }
       const n = r.read.reduce((t, x) => t + x.comments.length, 0);
-      const said = `${SITES[p].name}: comments read on ${r.read.length} of ${r.todo} posts with replies: ${n} comments, ${plat.leads.length} potential lead${plat.leads.length === 1 ? '' : 's'}`;
+      const said = `${SITES[p].name}: comments read on ${r.read.length} of ${r.todo} posts with replies: ${n} comments, ${plat.leads.length} potential lead${plat.leads.length === 1 ? '' : 's'}${emptyNote(p, r.read)}`;
       lines.push(said); console.log(`  ${said}`);
       plat.status = ui?.stopped?.() ? 'stopped' : after;
       tell();
@@ -1514,7 +1544,9 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
 
   // the tabs: desk pages from an earlier desk are reused, the search tab and empty tabs close
   const tabs = await browser.pages();
-  const old = tabs.filter((t) => isDeskUrl(t.url()));
+  // a desk tab whose desk has stopped shows Chrome's error page; its target still has the desk address
+  const urlOf = (t) => { const u = t.url(); return u.startsWith('chrome-error:') ? (t.target()?.url() || u) : u; };
+  const old = tabs.filter((t) => isDeskUrl(urlOf(t)));
   const onPlatform = (u) => Object.values(SITES).some((x) => { try { return new URL(u).hostname.endsWith(x.domain); } catch { return false; } });
   for (const t of tabs) {
     if (old.includes(t)) continue;
@@ -1523,9 +1555,10 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
   }
   let front = null;
   const stale = tabs.filter((t) => !old.includes(t) && /^http:\/\/127\.0\.0\.1:\d+\/\?t=/.test(t.url()));
-  for (const t of old) { await t.goto(server.url(deskView(t.url()))).catch(() => {}); if (views.includes(deskView(t.url())) && !front) front = t; }
+  const oldViews = new Map(old.map((t) => [t, deskView(urlOf(t))]));
+  for (const t of old) { await t.goto(server.url(oldViews.get(t))).catch(() => {}); if (views.includes(oldViews.get(t)) && !front) front = t; }
   for (const v of views) {
-    if (old.some((t) => deskView(t.url()) === v)) continue;
+    if (old.some((t) => oldViews.get(t) === v)) continue;
     const t = stale.shift() || await browser.newPage();
     await t.goto(server.url(v)).catch(() => {});
     front ||= t;
@@ -1914,7 +1947,7 @@ async function searchWithForm(opts) {
     }
     if (!c || cancelled) { state.phase = 'cancelled'; state.message = 'Cancelled. Nothing was searched.'; console.log('Cancelled in the form. Nothing was searched.'); await sleep(1500); return; }
     state.pace = c.pace; state.perPlatform = c.perPlatform; state.idleMinutes = c.idleMinutes;
-    console.log(`Chosen: search ${names(c.search)}; keywords: ${c.keywords.join(', ')}; last ${c.days} days; ${c.pace} pace; ${c.leadTarget ? `lead goal ${c.leadTarget} leads within ${c.maxHours} hour${c.maxHours === 1 ? '' : 's'} (rounds of up to ${GOAL_ROUND_POSTS} posts per platform)` : `${c.perPlatform} posts per platform`}, each stops after ${c.idleMinutes} minute${c.idleMinutes === 1 ? '' : 's'} without a new one${c.area ? `; area ${c.area} (${c.areaMode === 'only' ? 'only posts from there' : 'posts from there first'}${c.areaSearch ? ', also searched with the area added' : ''})` : ''}.`);
+    console.log(`Chosen: search ${names(c.search)}; keywords: ${c.keywords.join(', ')}; last ${c.days} days; speed ${PACE_NAMES[c.pace] || c.pace}; ${c.leadTarget ? `lead goal ${c.leadTarget} leads within ${c.maxHours} hour${c.maxHours === 1 ? '' : 's'} (rounds of up to ${GOAL_ROUND_POSTS} posts per platform)` : `${c.perPlatform} posts per platform`}, each stops after ${c.idleMinutes} minute${c.idleMinutes === 1 ? '' : 's'} without a new one${c.area ? `; area ${c.area} (${c.areaMode === 'only' ? 'only posts from there' : 'posts from there first'}${c.areaSearch ? ', also searched with the area added' : ''})` : ''}.`);
 
     // what the user asked to change for the future
     const toWeb = c.web.filter((p) => by[p] !== 'web' || !chosenCfg.includes(p));

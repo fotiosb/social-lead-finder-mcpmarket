@@ -119,6 +119,7 @@ test('plan: --skip shows what is left out, before any window opens', async () =>
 test('pace: a run is slow on purpose, and the estimate says so', () => {
   assert.ok(cb.estimateMinutes(8, 4, 4) >= 10, 'eight searches take ten minutes or more');
   assert.ok(cb.estimateMinutes(8, 4, 4, cb.PACES.slow) > cb.estimateMinutes(8, 4, 4));
+  assert.ok(cb.estimateMinutes(8, 4, 4, cb.PACES.slowest) > cb.estimateMinutes(8, 4, 4, cb.PACES.slow), 'three speeds: normal, slower, slowest');
   assert.ok(cb.PACES.normal.between[0] >= 20, 'at least 20 s between searches');
 });
 
@@ -417,4 +418,12 @@ test('quote marks: Facebook, TikTok and Instagram search the bare words; the log
   assert.match(cb.searchUrl('quora', '"running shoes"'), /q=%22running%20shoes%22/, 'Quora keeps the exact phrase');
   assert.equal(cb.quoted('"running shoes"'), '"running shoes"');
   assert.equal(cb.quoted('sneakers'), '"sneakers"');
+});
+
+test('comments: posts with replies that showed none are named in the log, with the reason', () => {
+  const p = { url: 'u' };
+  assert.equal(cb.emptyNote('tiktok', [{ post: p, comments: [{ text: 'hi' }] }]), '');
+  assert.match(cb.emptyNote('tiktok', [{ post: p, comments: [], empty: 'login' }, { post: p, comments: [], empty: 'login' }]), /2 posts with replies showed none \(TikTok asked to log in to see them; logging in to TikTok usually shows them\)/);
+  assert.match(cb.emptyNote('tiktok', [{ post: p, comments: [], empty: 'button' }]), /1 post with replies showed none \(the comments panel did not open\)/);
+  assert.equal(cb.PACE_NAMES.slowest, 'Slowest (Safest)');
 });

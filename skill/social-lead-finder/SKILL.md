@@ -148,7 +148,8 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      browser profile is not touched;
    - it opens on a form listing every platform with its login status. There they choose what to
      search this time: one platform or several, logged in or not, plus the keywords, the date
-     window, the pace, **how many posts to find per platform** and **how many minutes (up to 60)
+     window, the speed of navigation (Normal (Human Like), Slower (Safer) or Slowest (Safest)),
+     **how many posts to find per platform** and **how many minutes (up to 60)
      a platform may go without a new post before it stops**. They can also move a platform to
      free web search. The form opens with the settings of their last search, and whatever they
      choose is saved for next time. Its keyword list is the business's saved keywords: one the
@@ -504,7 +505,7 @@ Delete the folder to start over.
 - **LOGIN NEEDED again right after logging in:** make sure the login happened in the Social Lead
   Finder window (not the user's normal browser), then run the command again.
 - **CHECK NEEDED keeps coming back:** the site is wary of automated browsing. Wait a day, use
-  `--pace slow`, or switch that platform to web search (`setup.js init --source web` or leave it
+  the Slower or Slowest speed (`--pace slow` / `--pace slowest`), or switch that platform to web search (`setup.js init --source web` or leave it
   out of `--browser-ok`).
 - **A platform returns nothing:** try a shorter, more everyday phrase; on Instagram a one-word
   hashtag. Widen the window with `setup.js sweep --days 90`.
