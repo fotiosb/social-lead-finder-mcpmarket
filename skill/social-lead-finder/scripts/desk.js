@@ -48,10 +48,11 @@ export function deskItems(run) {
 }
 
 /** The desk saved for this run (leadfinder/reply-desk.json), or a new one. */
-export function loadDesk(run, { ai = 'agent' } = {}) {
+// noHost: the AI agent is the local Llama itself (--agent llama): there is no other agent to write replies
+export function loadDesk(run, { ai = 'agent', noHost = false } = {}) {
   const d = readJson(deskFile(), null);
-  if (d && d.runAt === run.at) return { ...d, agentWaiting: false, llama: { status: 'unknown' }, pull: null };
-  return { runAt: run.at, selected: [], mode: null, ai, items: {}, current: null, agentWaiting: false, llama: { status: 'unknown' }, pull: null };
+  if (d && d.runAt === run.at) return { ...d, ...(noHost ? { ai: 'llama' } : {}), noHost, agentWaiting: false, llama: { status: 'unknown' }, pull: null };
+  return { runAt: run.at, selected: [], mode: null, ai: noHost ? 'llama' : ai, noHost, items: {}, current: null, agentWaiting: false, llama: { status: 'unknown' }, pull: null };
 }
 export function saveDesk(desk) {
   fs.mkdirSync(path.dirname(deskFile()), { recursive: true });
@@ -321,7 +322,7 @@ function renderBar(){if(VIEW==='reply'){bar.hidden=true;return}
   var n=S.desk.selected.length,ai=S.desk.ai||'agent';bar.hidden=false;
   bar.innerHTML='<div class="in"><span class="count">'+n+' selected</span>'
     +'<div class="ai"><label><input type="radio" name="ai" value="llama"'+(ai==='llama'?' checked':'')+'> Llama 3.1 8B, free, on this computer'+(ai==='llama'?' — '+llamaLine():'')+'</label>'
-    +'<label><input type="radio" name="ai" value="agent"'+(ai==='agent'?' checked':'')+'> My own AI agent (the one running Social Lead Finder)</label></div>'
+    +(S.desk.noHost?'':'<label><input type="radio" name="ai" value="agent"'+(ai==='agent'?' checked':'')+'> My own AI agent (the one running Social Lead Finder)</label>')+'</div>'
     +'<div class="acts"><button data-start="manual"'+(n?'':' disabled')+'>Write the replies myself</button>'
     +'<button class="primary" data-start="ai"'+(n&&(ai==='agent'||(S.desk.llama||{}).status==='ready')?'':' disabled')+'>Fill in the replies with AI</button></div></div>';
   bar.querySelectorAll('input[name=ai]').forEach(function(r){r.onchange=function(){act({type:'ai',ai:r.value})}})}

@@ -5,6 +5,8 @@
 //
 //   node setup.js init [--name --description --website --location --offerings --lead --subject
 //                       --keywords --exclude --language --platforms all|a,b --drafting agent|llama
+//                       --agent host|llama (who checks the leads and picks keywords: the AI agent running
+//                       this skill, or a local Llama inside the search script)
 //                       --source browser|web --browser a,b (alias --browser-ok) --web a,b --api scrapecreators|none]
 //   node setup.js sweep [--days N] [--json]   start a sweep: how and since when to search each platform
 //   node setup.js posts [--platform instagram|tiktok] [--top 5] [--min-comments 3] [--json]
@@ -106,6 +108,10 @@ export function applyInitOptions(cfg, opts) {
   if (typeof opts.api === 'string') {
     if (!['scrapecreators', 'none'].includes(opts.api)) throw new Error('--api must be scrapecreators or none');
     cfg.sources = { ...(cfg.sources || {}), api: opts.api === 'none' ? null : opts.api };
+  }
+  if (typeof opts.agent === 'string') {
+    if (!['host', 'llama'].includes(opts.agent)) throw new Error('--agent must be host (the AI agent running this skill) or llama (a local model)');
+    if (opts.agent === 'llama') cfg.agent = 'llama'; else delete cfg.agent;
   }
   if (typeof opts.drafting === 'string') {
     if (!['agent', 'llama'].includes(opts.drafting)) throw new Error('--drafting must be agent or llama');
@@ -221,7 +227,7 @@ function main() {
     applyInitOptions(cfg, opts);
     writeJson(CONFIG, cfg);
     console.log(`${existed ? 'Updated' : 'Wrote'} ${CONFIG}`);
-    console.log(`Platforms: ${(cfg.platforms || PLATFORMS).join(', ')}. Drafting: ${cfg.drafting || 'agent'}.`);
+    console.log(`Platforms: ${(cfg.platforms || PLATFORMS).join(', ')}. Drafting: ${cfg.drafting || 'agent'}. Checks and keywords: ${cfg.agent === 'llama' ? 'local Llama' : 'your AI agent'}.`);
     const by = sourcesFor(cfg);
     console.log(`Sources: ${Object.entries(by).map(([p, v]) => `${p}=${v}`).join(', ')}`);
     const risky = Object.keys(by).filter((p) => by[p] === 'browser' && BROWSER_RISKY.includes(p));

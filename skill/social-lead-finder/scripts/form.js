@@ -73,7 +73,7 @@ input[type=text],input[type=number],textarea{font:inherit;color:var(--ink);backg
 input[type=number]{width:90px}textarea{min-height:70px}.opts{display:grid;gap:10px}.inline{display:flex;gap:16px;flex-wrap:wrap;align-items:center}
 input:disabled{opacity:.45;cursor:not-allowed}
 #riskbox{display:flex;gap:10px;align-items:flex-start;margin-top:12px}#riskbox[hidden]{display:none}#riskbox input{margin-top:4px;flex:none}
-.glist{max-height:260px;overflow:auto;margin:8px 0}.glist label{display:flex;gap:8px;align-items:flex-start;padding:3px 0}.glist input{margin-top:4px;flex:none}.lc{font-size:13px;margin-left:8px}
+ul.lines{margin:10px 0 0;padding-left:20px}ul.lines li{margin:5px 0;line-height:1.45}.glist{max-height:260px;overflow:auto;margin:8px 0}.glist label{display:flex;gap:8px;align-items:flex-start;padding:3px 0}.glist input{margin-top:4px;flex:none}.lc{font-size:13px;margin-left:8px}
 .fld{display:block;margin:10px 0 0;font-weight:600;font-size:14px}.fld textarea,.fld input{margin-top:4px;font-weight:400}.req{font-size:12px;font-weight:600;color:var(--warn);margin-left:4px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}@media (max-width:560px){.two{grid-template-columns:1fr}}
 .stack{border:0;padding:0;margin:0;display:grid;gap:4px}.stack legend{padding:0;margin-bottom:4px}.stack label{display:block}
@@ -123,7 +123,7 @@ function renderChoose() {
     + '<label class="warn" id="riskbox" hidden><input type="checkbox" id="risk"><span>I understand that <span id="risknames"></span> can restrict accounts that browse automatically, and I want to search them in this window anyway.</span></label></section>'
     + '<section class="card"><h2>Keywords</h2><p class="sub">Words and short phrases people would type when they ask about it or talk about it. Each one is searched on every chosen platform.</p>'
     + '<div class="chips" id="kws"></div><p class="sub" id="kwremoved" hidden>Removed: <span id="kwlast"></span> · <a href="#" id="kwundo">Undo</a> (untick a keyword to remove it; removed keywords are not kept for next time)</p>'
-    + '<p class="sub" style="margin-top:10px">Add more (comma separated):</p><input type="text" id="extra" placeholder="">'
+    + '<p class="sub" style="margin-top:10px">Add your own (separate them with commas; they go to the top of the list):</p><input type="text" id="extra" placeholder="">'
     + '<div class="ideas"><div class="tools"><button id="ideasbtn">Ask my AI agent for keyword ideas</button><span class="lc muted" id="ideasnote"></span></div>'
     + '<div id="agentideas"></div><div id="quickideas"></div></div></section>'
     + '<section class="card" id="fbcard"><h2>Facebook groups</h2><p class="sub">Searching inside groups finds people asking far better than Facebook&#39;s search across all posts, which mostly returns ads and posts from far away. Public groups can be searched without joining.</p>'
@@ -133,12 +133,13 @@ function renderChoose() {
     + '<p class="sub" style="margin-top:8px">Groups to search inside, one link per line:</p><textarea id="groups" placeholder="https://www.facebook.com/groups/...">' + esc(draft.groups) + '</textarea></section>'
     + '<section class="card opts"><h2>How many results</h2>'
     + '<div class="inline"><label>Find <input type="number" id="per" min="1" max="' + S.limits.perPlatformMax + '" value="' + esc(draft.perPlatform) + '"> on-topic posts per platform</label></div><p class="sub" id="pernote"></p>'
-    + '<div class="inline"><label>Stop a platform after <input type="number" id="idle" min="1" max="' + S.limits.idleMax + '" value="' + esc(draft.idleMinutes) + '"> minutes without a new result (up to ' + S.limits.idleMax + ')</label></div>'
-    + '<p class="sub">It keeps searching each platform, keyword after keyword, until it has that many posts. If no new post turns up for that many minutes, that platform stops and the next one starts. Posts that are not about your keywords are dropped and not counted.</p>'
+    + '<div class="inline"><label><span id="idlelabel">Stop a platform after</span> <input type="number" id="idle" min="1" max="' + S.limits.idleMax + '" value="' + esc(draft.idleMinutes) + '"> minutes without a new result (up to ' + S.limits.idleMax + ')</label></div>'
+    + '<p class="sub" id="idlenote">It keeps searching each platform, keyword after keyword, until it has that many posts. If no new post turns up for that many minutes, that platform stops and the next one starts. Posts that are not about your keywords are dropped and not counted.</p>'
     + '<label><input type="checkbox" id="comments"' + (draft.comments ? ' checked' : '') + '> Also read the comments of every post found (people asking there are leads too; takes longer)</label>'
     + '<div class="goal"><label><input type="checkbox" id="goalon"' + (draft.goalOn ? ' checked' : '') + '> Lead goal: keep searching until I have <input type="number" id="goaln" min="1" max="' + S.limits.goalMax + '" value="' + esc(draft.leadTarget) + '"> leads</label>'
     + '<div class="inline"><label>Stop anyway after <input type="number" id="goalh" min="1" max="' + S.limits.hoursMax + '" value="' + esc(draft.maxHours) + '"> hours</label></div>'
-    + '<p class="sub">A lead is a post or a comment where someone asks for something (a price, a recommendation, where to get it, how it works) or shows interest in the subject: praise, a positive comment, wanting it. Only the leads your AI agent keeps after its check count. While there are fewer, it searches another round with the same keywords, further down the results, skipping everything already found. It stops when the goal is reached, when the hours are up, or when a round finds nothing new (more keywords help then), and says which.</p></div></section>'
+    + '<p class="sub">A lead is a post or a comment where someone asks for something (a price, a recommendation, where to get it, how it works) or shows interest in the subject: praise, a positive comment, wanting it. Only the leads your AI agent keeps after its check count.</p>'
+    + '<p class="sub">With a lead goal there is no number of posts per platform. Each platform is searched until the minutes above pass without a new post, then the next platform, and so on, round after round. After each round your AI agent checks what was found, adds keywords that fit what you promote where few were found, and the next round starts with the searches not done yet. Once every keyword has been searched, it looks further back in time (60, 120, 240 days, then a year). It stops when the goal is reached or the hours are up.</p></div></section>'
     + '<section class="card opts"><h2>Options</h2><div class="inline"><label>Posts from the last <input type="number" id="days" min="1" max="365" value="' + esc(draft.days) + '"> days</label></div>'
     + '<fieldset class="stack"><legend>Speed of navigation</legend>' + [['normal', 'Normal (Human Like)', ''], ['slow', 'Slower (Safer)', 'about twice as long'], ['slowest', 'Slowest (Safest)', 'about three times as long']].map(([v, l, n]) => '<label><input type="radio" name="pace" value="' + v + '"' + ((S.paces[draft.pace] ? draft.pace : 'normal') === v ? ' checked' : '') + '> ' + l + (n ? ' <span class="muted">(' + n + ')</span>' : '') + '</label>').join('') + '</fieldset>'
     + '<div class="goal"><div class="inline"><label>Your area (optional): <input type="text" id="area" style="min-width:16em" placeholder="city, region or country, for example: Austin, Texas, USA" value="' + esc(draft.area) + '"></label></div>'
@@ -160,14 +161,14 @@ function renderChoose() {
   });
   $('#kwundo').addEventListener('click', (e) => {
     e.preventDefault(); const k = removed.pop(); if (k === undefined) return;
-    draft.keywords = [...new Set([...draft.keywords, k])]; renderKeywords(); showRemoved(); sync(); quickSoon();
+    addKeyword(k, true); showRemoved();
   });
   // a keyword idea: press it to add it to the keywords
   if (!app.dataset.ideas) {
     app.dataset.ideas = '1';
     app.addEventListener('click', (e) => {
       const b = e.target.closest('[data-idea]'); if (!b) return;
-      e.preventDefault(); addKeyword(b.dataset.idea); b.remove();
+      e.preventDefault(); addKeyword(b.dataset.idea, false); b.remove();
     });
   }
   $('#ideasbtn').addEventListener('click', () => {
@@ -181,11 +182,20 @@ function renderChoose() {
     app.querySelectorAll('.seg input').forEach((r) => { r.checked = draft.choice[r.name.slice(2)] === r.value; }); sync();
   }));
   $('#refresh').addEventListener('click', () => { $('#lc').textContent = 'Checking your logins…'; api('/action', { type: 'refresh' }); });
-  $('#extra').addEventListener('input', (e) => { draft.extra = e.target.value; sync(); });
-  $('#extra').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); for (const k of draft.extra.split(',')) addKeyword(k); draft.extra = ''; e.target.value = ''; sync(); } });
+  // what the user types becomes keywords at the top of the list: on a comma, Enter, or leaving the box
+  const typed = (all) => {
+    const el = $('#extra'); const parts = el.value.split(',');
+    const done = all ? parts : parts.slice(0, -1);
+    if (!done.some((k) => k.trim())) return;
+    addKeyword(done, true);
+    el.value = all ? '' : parts[parts.length - 1]; draft.extra = el.value; sync();
+  };
+  $('#extra').addEventListener('input', (e) => { draft.extra = e.target.value; if (e.target.value.includes(',')) typed(false); sync(); quickSoon(); });
+  $('#extra').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); typed(true); } });
+  $('#extra').addEventListener('blur', () => typed(true));
   $('#groups').addEventListener('input', (e) => { draft.groups = e.target.value; sync(); renderGroups(true); });
   $('#fbfind').addEventListener('click', () => { $('#fbnote').textContent = 'Looking in your Facebook groups list… (a tab opens and closes again)'; api('/action', { type: 'fb-groups' }); });
-  $('#fbdisc').addEventListener('click', () => { $('#fbdnote').textContent = 'Searching Facebook for public groups about this… (a tab opens and closes again; it takes a minute)'; api('/action', { type: 'fb-discover', keywords: allKeywords(), area: draft.area, offerings: profileNow().offerings }); });
+  $('#fbdisc').addEventListener('click', () => { $('#fbdnote').textContent = 'Looking for public groups about this: Facebook\'s own group search, and your AI agent searches the web for the biggest groups (a tab opens and closes again; it takes a minute or two)'; api('/action', { type: 'fb-discover', keywords: allKeywords(), area: draft.area, profile: profileNow() }); });
   app.querySelectorAll('.glist').forEach((l) => l.addEventListener('change', (e) => {
     const c = e.target.closest('input[data-g]'); if (!c) return;
     const have = draft.groups.split('\n').map((s) => s.trim()).filter(Boolean);
@@ -215,18 +225,32 @@ const removed = [];
 function showRemoved() {
   const n = $('#kwremoved'); if (!n) return;
   n.hidden = !removed.length;
-  $('#kwlast').textContent = removed.length ? removed[removed.length - 1] : '';
+  $('#kwlast').textContent = removed.join(', ');
+  $('#kwundo').textContent = removed.length ? 'Undo "' + removed[removed.length - 1] + '"' : 'Undo';
 }
 function renderKeywords() {
-  $('#kws').innerHTML = draft.keywords.map((k) => '<label class="chip"><input type="checkbox" data-k="' + esc(k) + '" checked>' + esc(k) + '</label>').join('') || '<span class="muted">No keywords yet: add some below, or press a keyword idea.</span>';
+  $('#kws').innerHTML = draft.keywords.map((k) => '<label class="chip"><input type="checkbox" data-k="' + esc(k) + '" checked>' + esc(k) + '</label>').join('') || '<span class="muted">No keywords yet: type some below (separate them with commas), or press a keyword idea.</span>';
 }
 const bareKw = (k) => String(k || '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
-function addKeyword(k) {
-  k = String(k || '').trim(); if (!k) return;
-  if (draft.keywords.some((x) => bareKw(x) === bareKw(k))) return;
-  draft.keywords = [...draft.keywords, k]; renderKeywords(); sync(); renderIdeas(true); quickSoon();
+// one or more keywords: the ones the user types go to the top, ideas they press to the end; never twice
+// (typed ones stay in the order typed, after the ones typed earlier)
+const typedKw = [];
+function addKeyword(ks, top) {
+  const add = (Array.isArray(ks) ? ks : [ks]).map((k) => String(k || '').trim()).filter(Boolean);
+  let next;
+  if (top) {
+    const rest = draft.keywords.filter((k) => !add.some((x) => bareKw(x) === bareKw(k)));
+    let at = 0; while (at < rest.length && typedKw.includes(bareKw(rest[at]))) at++;
+    next = [...rest.slice(0, at), ...add, ...rest.slice(at)];
+    add.forEach((k) => typedKw.push(bareKw(k)));
+  } else next = [...draft.keywords, ...add];
+  draft.keywords = next.filter((k, i) => next.findIndex((x) => bareKw(x) === bareKw(k)) === i);
+  renderKeywords(); sync(); renderIdeas(true); quickSoon();
 }
-function allKeywords() { return [...new Set([...draft.keywords, ...draft.extra.split(',').map((s) => s.trim()).filter(Boolean)])]; }
+function allKeywords() {
+  const all = [...draft.keywords, ...draft.extra.split(',').map((s) => s.trim()).filter(Boolean)];
+  return all.filter((k, i) => all.findIndex((x) => bareKw(x) === bareKw(k)) === i);
+}
 function profileNow() { return { name: draft.profile.name.trim(), description: draft.profile.description.trim(), leads: draft.profile.leads.trim(), offerings: draft.profile.offerings.split(',').map((s) => s.trim()).filter(Boolean) }; }
 // keyword ideas: from the AI agent (when asked) and quick ones from simple rules, both left out once chosen
 const ideaChip = (x) => '<button class="chip idea" data-idea="' + esc(x.keyword) + '"' + (x.why ? ' title="' + esc(x.why) + '"' : '') + '>+ ' + esc(x.keyword) + '</button>';
@@ -288,14 +312,15 @@ function sync() {
   else if (draft.goalOn && !intIn(draft.maxHours, 1, S.limits.hoursMax)) why = 'Stop the lead goal after: a whole number of hours from 1 to ' + S.limits.hoursMax + '.';
   else if (draft.goalOn && !draft.comments) why = 'The lead goal counts the leads in comments: tick "Also read the comments".';
   $('#start').disabled = !!why;
-  const per = draft.goalOn ? S.goalRoundPosts || 25 : Number(draft.perPlatform);
+  const per = draft.goalOn ? 0 : Number(draft.perPlatform);
   $('#per').disabled = draft.goalOn;
-  $('#pernote').textContent = draft.goalOn ? 'With a lead goal this number does not apply: each round takes up to ' + per + ' new posts per platform, and rounds go on until the goal is reached or the hours are up.' : '';
+  $('#pernote').textContent = draft.goalOn ? 'With a lead goal this number does not apply: each platform is searched until nothing new turns up for the minutes below.' : '';
+  $('#idlelabel').textContent = draft.goalOn ? 'Move on to the next platform after' : 'Stop a platform after';
+  $('#idlenote').hidden = draft.goalOn;
   const all = searches * (draft.areaSearch && draft.area.trim() ? 2 : 1);
   const first = minutes(all, ps.length, per); const hours = Number(draft.maxHours);
   $('#sum').innerHTML = why ? esc(why) : (login.length ? 'Log in first: <b>' + esc(login.join(', ')) + '</b>. Then ' : '')
-    + (draft.goalOn ? 'search ' + esc(ps.map((p) => p.name).join(', ')) + ' in rounds of up to ' + per + ' posts each until ' + Number(draft.leadTarget) + ' leads are kept, for at most ' + hours + ' h from Start. The first round takes about ' + first + ' min.'
-      + (first > hours * 60 ? ' <b>That is longer than your ' + hours + '-hour limit: the search stops at the limit.</b>' : '')
+    + (draft.goalOn ? 'search ' + esc(ps.map((p) => p.name).join(', ')) + ', one platform after another, round after round, until ' + Number(draft.leadTarget) + ' leads are kept or ' + hours + ' h have passed.'
       : 'search ' + esc(ps.map((p) => p.name).join(', ')) + ' for ' + per + ' post' + (per === 1 ? '' : 's') + ' each: about ' + first + ' min, longer if results are sparse (a platform stops after ' + Number(draft.idleMinutes) + ' min without a new one).')
     + ' The window is minimized.' + (web.length ? ' Web search from now on: ' + esc(web.join(', ')) + '.' : '');
 }
@@ -320,11 +345,11 @@ function renderGroups(force) {
     list.innerHTML = (g.list || []).map((x) => groupRow(x, '')).join('');
   }
   if (d) {
-    dnote.innerHTML = d.status === 'looking' ? 'Searching Facebook for public groups about this… (a tab opens and closes again; it takes a minute)'
-      : esc(said(d, d.status === 'none' && !d.list.length ? 'No public groups found for these keywords. Try other keywords.'
-        : (d.status === 'none' ? 'No new public groups this time. ' : '') + d.list.length + ' public group' + (d.list.length === 1 ? '' : 's') + ' about this. Tick the ones to search inside (no need to join). '
+    dnote.innerHTML = d.status === 'looking' ? 'Looking for public groups about this: Facebook&#39;s own group search, and your AI agent searches the web for the biggest groups (a tab opens and closes again; it takes a minute or two)'
+      : esc(said(d, d.status === 'none' && !d.list.length ? 'No public groups about this were found. Try other keywords, or ask your AI agent in its chat.'
+        : (d.status === 'none' ? 'No new public groups this time. ' : '') + d.list.length + ' public group' + (d.list.length === 1 ? '' : 's') + ' about this, the biggest and busiest first. Tick the ones to search inside (no need to join). '
           + 'To post replies in a group, open it and press Join yourself on Facebook; some groups ask a few questions or an admin approves you first. This tool never joins for you.'));
-    dlist.innerHTML = (d.list || []).map((x) => groupRow(x, x.meta)).join('');
+    dlist.innerHTML = (d.list || []).map((x) => groupRow(x, [x.meta, x.via === 'web' ? 'found by your AI agent on the web' : ''].filter(Boolean).join(' · '))).join('');
     const b = $('#fbdisc'); b.disabled = d.status === 'looking'; b.textContent = d.list && d.list.length ? 'Find 5 more groups' : 'Find public groups about this';
   }
 }
@@ -349,25 +374,31 @@ function renderRun() {
         return '<div class="row"><div><span class="name">' + esc(p.name) + '</span>' + (st === 'done' ? '<span class="badge b-ok">logged in</span>' : st === 'skipped' ? '<span class="badge b-wait">skipped</span>' : '<span class="badge b-no">waiting for you</span>') + '</div><div>'
           + (st === 'waiting' ? '<button data-a="reopen" data-p="' + id + '">Show login page</button> <button data-a="skip" data-p="' + id + '">Skip ' + esc(p.name) + '</button>' : '') + '</div></div>'; }).join('') + '</section>';
   } else if (S.phase === 'search' || S.phase === 'wall') {
-    const g = S.progress || {}; const target = g.target || 1;
-    const said = { waiting: 'waiting', searching: 'searching…', target: 'done: reached the number wanted', idle: 'stopped: no new post for ' + g.idleMinutes + ' min', end: 'done: no more results for these keywords', stopped: 'stopped', skipped: 'skipped', comments: 'reading comments…' };
+    const g = S.progress || {}; const target = g.target || 0;
+    const said = { waiting: 'waiting', searching: 'searching…', target: 'done: reached the number wanted', idle: (target ? 'stopped' : 'moved on') + ': no new post for ' + g.idleMinutes + ' min', end: 'done: all its searches done', stopped: 'stopped', skipped: 'skipped', comments: 'reading comments…', time: 'stopped: time limit' };
     h = '<h1>Searching…' + (S.goal ? ' round ' + S.goal.round : '') + '</h1><p class="muted">The window is minimized and browses slowly, like a person. You can keep working; restore it any time to see this page.</p>'
-      + (S.goal ? '<section class="card"><p><b>Lead goal: ' + S.goal.kept + ' of ' + S.goal.target + ' leads</b>' + (S.review === 'agent' ? ' kept after your AI agent&#39;s check' : '') + (S.goal.round > 1 ? ' before this round. This round searches the same keywords further down the results, skipping everything already found.' : ' so far (your AI agent checks them after this round).')
+      + (S.goal ? '<section class="card"><p><b>Lead goal: ' + S.goal.kept + ' of ' + S.goal.target + ' leads</b>' + (S.review === 'agent' ? ' kept after your AI agent&#39;s check' : '') + (S.goal.round > 1 ? ' before this round. This round does the searches not done yet first, skipping every post already found' + (S.goal.days ? '; posts from the last ' + S.goal.days + ' days' : '') + '.' : ' so far (your AI agent checks them after this round).')
         + (S.goal.until ? ' The search stops at ' + new Date(S.goal.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' at the latest.' : '') + '</p></section>' : '')
       + (S.wall ? '<div class="warn"><b>' + esc(S.wall.name) + '</b> ' + (S.wall.kind === 'login' ? 'wants you to log in' : 'is showing a security check') + '. Please do it yourself in the ' + esc(S.wall.name) + ' tab of this window; the search continues by itself. <button data-a="skip" data-p="' + esc(S.wall.platform) + '">Skip ' + esc(S.wall.name) + '</button></div>' : '')
       + '<section class="card">' + (g.current ? '<p>Now: ' + esc(g.current) + '</p>' : '')
       + Object.entries(g.platforms || {}).map(([id, st]) => { const name = (S.platforms.find((x) => x.id === id) || {}).name || id;
-        return '<div style="margin:12px 0"><div class="inline" style="justify-content:space-between"><span class="name">' + esc(name) + '</span><span class="muted">' + st.found + ' of ' + target + ' posts · ' + esc(said[st.status] || st.status) + '</span></div>'
-          + '<div class="bar"><i style="width:' + Math.min(100, Math.round(100 * st.found / target)) + '%"></i></div>'
+        return '<div style="margin:12px 0"><div class="inline" style="justify-content:space-between"><span class="name">' + esc(name) + '</span><span class="muted">'
+          + (target ? st.found + ' of ' + target + ' posts' : st.found + ' new post' + (st.found === 1 ? '' : 's')) + (st.of ? ' · ' + (st.searches || 0) + ' of ' + st.of + ' searches' : '') + ' · ' + esc(said[st.status] || st.status) + '</span></div>'
+          + (target ? '<div class="bar"><i style="width:' + Math.min(100, Math.round(100 * st.found / target)) + '%"></i></div>' : '')
           + (st.offTopic ? '<p class="sub">' + st.offTopic + ' off-topic post' + (st.offTopic === 1 ? '' : 's') + ' dropped</p>' : '')
           + (st.tooOld ? '<p class="sub">' + st.tooOld + ' older than your date window, dropped</p>' : '')
           + (st.commentsTodo ? '<p class="sub">Comments read on ' + st.commentsRead + ' of ' + st.commentsTodo + ' posts · ' + st.leads + ' potential lead' + (st.leads === 1 ? '' : 's') + '</p>' : '') + '</div>'; }).join('')
-      + '<p class="sub">Each platform stops at ' + target + ' posts, or after ' + g.idleMinutes + ' minutes without a new one.</p></section>'
+      + '<p class="sub">' + (target ? 'Each platform stops at ' + target + ' posts, or after ' + g.idleMinutes + ' minutes without a new one.' : 'Each platform is searched until ' + g.idleMinutes + ' minutes pass without a new post; then the next platform starts.') + '</p></section>'
       + (S.skipped?.length ? '<p class="muted">Skipped this time: ' + esc(S.skipped.map((id) => (S.platforms.find((x) => x.id === id) || {}).name || id).join(', ')) + '</p>' : '');
+  } else if (S.phase === 'done' && S.summary) {
+    const m = S.summary;
+    const until = m.until ? new Date(m.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    const fill = (t) => esc(String(t).split('{until}').join(until));
+    h = '<h1>' + esc(m.title) + '</h1><section class="card">' + (m.lead || []).map((t) => '<p>' + fill(t) + '</p>').join('')
+      + (m.bullets && m.bullets.length ? '<ul class="lines">' + m.bullets.map((t) => '<li>' + fill(t) + '</li>').join('') + '</ul>' : '') + '</section>'
+      + (m.next && m.next.length ? '<section class="card"><h2>What happens next</h2>' + m.next.map((t) => '<p>' + fill(t) + '</p>').join('') + '</section>' : '');
   } else if (S.phase === 'done') {
-    h = '<h1>Done</h1><section class="card"><p>' + esc(S.message || '') + '</p>' + (S.lines || []).map((l) => '<p class="muted">' + esc(l) + '</p>').join('') + '</section>'
-      + '<p class="muted">' + (S.review === 'agent' ? 'Your AI agent now checks that every post and lead is a real lead for what you promote. Then the <b>Search results</b> and <b>Leads in comments</b> pages open here, in new tabs.'
-        : 'The <b>Search results</b> and <b>Leads in comments</b> pages are open in new tabs of this window.') + ' Tick the ones you want to answer there, and choose how the replies get written. This tab stays open; you can close the window when you are done.</p>';
+    h = '<h1>Done</h1><section class="card"><p>' + esc(S.message || '') + '</p>' + (S.lines || []).map((l) => '<p class="muted">' + esc(l) + '</p>').join('') + '</section>';
   } else {
     h = '<h1>' + (S.phase === 'cancelled' ? 'Stopped' : 'Finished') + '</h1><section class="card"><p>' + esc(S.message || '') + '</p></section><p class="muted">You can close this window.</p>';
   }

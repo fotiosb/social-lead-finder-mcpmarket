@@ -5,8 +5,8 @@
 // Keyword ideas come from the user's own AI agent (the form asks it through a brief file) and,
 // at once and without any AI, from a few rules over the description and the keywords.
 // Local files only: no network calls.
-import fs from 'node:fs';
 import path from 'node:path';
+import { readAgentFile } from './agentio.js';
 
 export const LIMITS = { name: 120, description: 1500, leads: 1000, offering: 80, offerings: 15, keyword: 80 };
 const DIR = () => path.resolve('leadfinder');
@@ -82,32 +82,56 @@ export function phrasesOf(text) {
   return [...new Set(out)];
 }
 
+/** The subject of a description: what comes before "for …", "with …", "to …" (who it is for and how it is sold come after). */
+const subjectOf = (description) => String(description || '').split(/[.!?\n]+/)
+  .map((s) => s.split(/\b(?:for|with|to|who|that|which|so|in|at|by|from|across|via|related|especially)\b/i)[0]).join('. ');
+/** The subject phrases of a description ("endpoint protection system"), for searches and matching. */
+export const subjectPhrases = (description) => phrasesOf(subjectOf(description));
+/** An abbreviation such as "EPP" or "XDR": fine as a keyword, but "best epp" is not how people ask. */
+const isAcronym = (k) => { const b = bare(k); return !b.includes(' ') && b.length <= 5 && b === b.toUpperCase() && /[A-Z]/.test(b); };
 /**
- * Quick keyword ideas without any AI: the subject phrases in the description and the products or
- * services, then the ways people ask about them ("best …", "… recommendation", "where to buy …",
- * "… worth it", "… near me" or "… <your town>"). Leaves out keywords already chosen.
+ * "near me" only fits when the user works in a place: they typed an area, or their own words say
+ * so ("near me", "in my area", "a local plumber", "locally owned"). Software that runs "locally" or
+ * keeps "local storage" is not a local business.
+ */
+const NEAR = /\b(near me|nearby|in (my|your|our) area|locally (owned|based|run|sourced))\b/i;
+const TECH_AFTER_LOCAL = /^(install|installs|installation|installed|storage|network|networks|machine|machines|computer|computers|server|servers|device|devices|file|files|data|model|models|ai|llm|llms|host|hosting|processing|deployment|copy|copies|disk|disks|drive|drives|first|only|backup|backups|database|databases|cache|admin|account|accounts|user|users|time|variable|variables|area network)\b/i;
+export const localWords = (text) => {
+  const t = String(text || '');
+  if (NEAR.test(t)) return true;
+  for (const m of t.matchAll(/\blocal\s+([a-z-]+)/gi)) if (!TECH_AFTER_LOCAL.test(m[1])) return true;
+  return false;
+};
+
+/**
+ * Quick keyword ideas without any AI: the products or services, the user's own short keywords and
+ * the subject of the description, then the ways people ask about them ("best …", "… recommendation",
+ * "… worth it", "looking for …"); "… <town>" only with an area, "… near me" only when the user's
+ * own words are about a local service. Never a keyword already chosen, never twice, and no
+ * variants of abbreviations.
  */
 export function quickIdeas({ description = '', leads = '', offerings = [], keywords = [], area = '' } = {}, max = 15) {
   const have = new Set(keywords.map(norm));
   const cores = [];
-  const addCore = (c) => { const k = norm(c); if (k && k.split(' ').length <= 4 && !cores.some((x) => norm(x) === k)) cores.push(bare(c).toLowerCase()); };
+  const addCore = (c) => { const k = norm(c); if (k && k.split(' ').length <= 4 && !isAcronym(c) && !cores.some((x) => norm(x) === k)) cores.push(bare(c).toLowerCase()); };
   csv(offerings).forEach(addCore);
   // the user's own short keywords next, then the description's phrases that add something new
   // ("comfortable running shoes" adds nothing to the keyword "running shoes")
   keywords.map(bare).filter((k) => k.split(' ').length <= 3).forEach(addCore);
-  // the subject is what comes before "for …", "with …", "to …" (who it is for and how it is sold come after)
-  const subject = String(description || '').split(/[.!?\n]+/).map((s) => s.split(/\b(?:for|with|to|who|that|which|so|in|at|by|from|across|via)\b/i)[0]).join('. ');
-  phrasesOf(subject).filter((ph) => !cores.some((c) => ` ${ph} `.includes(` ${norm(c)} `))).forEach(addCore);
+  subjectPhrases(description).filter((ph) => !cores.some((c) => ` ${ph} `.includes(` ${norm(c)} `))).forEach(addCore);
   if (!cores.length) phrasesOf(description).forEach(addCore);
   if (!cores.length) phrasesOf(leads).forEach(addCore);
   const town = clean(String(area || '').split(',')[0], 40);
+  const local = !town && localWords([description, leads, ...keywords].join('. '));
+  // a single word gets the ways of asking only when it says something on its own ("antivirus")
+  const askable = cores.filter((c) => c.includes(' ') || c.length >= 6);
   // ways of asking that fit a product, a service or a cause alike
-  const ways = [(c) => `best ${c}`, (c) => `${c} recommendation`, (c) => `${c} worth it`, (c) => (town ? `${c} ${town}` : `${c} near me`),
-    (c) => `${c} advice`, (c) => `${c} for beginners`, (c) => `looking for ${c}`, (c) => `${c} vs`];
+  const ways = [(c) => `best ${c}`, (c) => `${c} recommendation`, (c) => `${c} worth it`, (c) => `looking for ${c}`, (c) => `${c} advice`,
+    ...(town ? [(c) => `${c} ${town}`] : local ? [(c) => `${c} near me`] : [])];
   const out = [];
   const push = (k, why) => { const n = norm(k); if (n && !have.has(n) && !out.some((x) => norm(x.keyword) === n)) out.push({ keyword: k, why }); };
   for (const c of cores.slice(0, 4)) push(c, 'the subject itself');
-  for (const way of ways) for (const c of cores.slice(0, 2)) { if (out.length >= max) break; push(way(c), 'how people ask about it'); }
+  for (const way of ways) for (const c of askable.slice(0, 2)) { if (out.length >= max) break; push(way(c), 'how people ask about it'); }
   return out.slice(0, max);
 }
 
@@ -118,7 +142,7 @@ export function ideasBrief({ profile, keywords = [], area = '', platforms = [], 
     instructions: 'Suggest 12 to 15 search keywords for finding people on social media and Q&A sites who could become leads for what is promoted below. '
       + 'Think about the words those people actually type: their questions, problems, needs and comparisons, the names of the thing in everyday language, '
       + 'and nearby subjects where the same people gather. Keep each keyword short (one to four words) so platform search finds posts; no hashtags, no quotes. '
-      + 'Leave out the keywords already chosen and brand names the user does not sell. Add one line for each on why it finds good leads. '
+      + 'Leave out the keywords already chosen and brand names the user does not sell; add "near me" or a town only when an area is given or what is promoted is a local service. Add one line for each on why it finds good leads. '
       + `Save this JSON to leadfinder/keyword-ideas.json, keeping "requestId": {"requestId": "${requestId}", "ideas": [{"keyword": "...", "why": "..."}]}. `
       + 'The form is waiting for the file and shows the ideas as soon as it is saved.',
     promoting: profile.description, name: profile.name || null, goodLeads: profile.leads || null, productsOrServices: profile.offerings,
@@ -126,11 +150,14 @@ export function ideasBrief({ profile, keywords = [], area = '', platforms = [], 
   };
 }
 
-/** Reads the AI agent's keyword ideas: [{keyword, why}] (bad rows left out), or null when there is no usable file. */
-export function readIdeas(file = IDEAS_FILE(), { requestId = null } = {}) {
-  let data;
-  try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
-  if (requestId && data?.requestId && data.requestId !== requestId) return null;
+/**
+ * Reads the AI agent's keyword ideas: [{keyword, why}] (bad rows left out), or null when there is no
+ * usable file (or it answers another request, or is older than `since` and carries no request id).
+ */
+export function readIdeas(file = IDEAS_FILE(), { requestId = null, since = 0 } = {}) {
+  const got = readAgentFile(file, { requestId, since });
+  if (!got) return null;
+  const { data } = got;
   const rows = Array.isArray(data) ? data : Array.isArray(data?.ideas) ? data.ideas : null;
   if (!rows) return null;
   const seen = new Set();

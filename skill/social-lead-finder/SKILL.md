@@ -58,6 +58,8 @@ they read and write `./leadfinder/` there. Only `collect-browser.js` needs a pac
 | `collect-api.js` | api.scrapecreators.com (optional) | `plan`, `search`, `comments`, `credits` with the user's own key |
 | `rank.js` | none | `ingest` all saved results into one ranked queue |
 | `draft.js` | local Llama only (optional) | `brief`/`save` for your drafts; `suggest`/`run` with Llama (the reply desk uses it too) |
+| `local-agent.js` | local Llama only (optional) | with `--agent llama`, the local model does the AI agent's checks and keyword steps (not run directly) |
+| `agentio.js` | none | reads the JSON files and answers an AI agent writes (not run directly) |
 | `review.js` | 127.0.0.1 only | review page (`--serve` saves marks live), `list`, `set` statuses |
 
 **Where the posts come from.** Each platform uses one of three sources:
@@ -222,24 +224,38 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      how it works). Check the same way, and correct the marks where the words mislead, for example a
      seller's rhetorical "How much do new cabinets cost?" you keep as a post but is not someone
      asking: `--not-asking p21` (or `--asking p9` for one that asks without the usual words),
-     on the same `report` command as your drops. If fewer than N leads are left
-     after your drops, `report --drop ...` does not open the pages yet: it searches another round
-     (the same platforms and keywords, further down the results, skipping every post already
-     found, kept or dropped; up to 25 new posts per platform per round, the posts-per-platform
-     number does not apply), which takes as long as a search, so run it in the background. The
-     user's hour limit counts from when they pressed Start, includes your checks, and cuts a
-     round short when it is reached. It
-     then prints only that round's new posts and leads (new ids, such as `p32`, `c4`) and
-     **REVIEW NEEDED** again: check them and run `report --drop ...` again **straight away, without
-     asking the user**: the rounds go on by themselves while there is time. A round that finds
-     nothing new searches another round on its own. This repeats until N leads are kept, the
-     user's hour limit passes, two rounds in a row find nothing new, or 12 rounds have run. When
-     the goal stops short, the Search results page shows **Search again**: it gives the goal a new
-     hour window from then and runs the next round; when your `report` command then ends with
-     **REVIEW NEEDED**, check the round and run `report --drop ...` as before. Each time it prints where the goal stands, for example `Lead goal: 3 of 10 leads
-     kept after your AI agent's check, after 2 rounds`; pass that on. When a round finds little,
-     suggest related keywords to the user and, with their OK, add them for the next rounds with
-     `--add-keywords "a,b"`. `--stop-goal` ends the goal and opens the pages. Only the `report`
+     on the same `report` command as your drops.
+     **With a lead goal there is no number of posts per platform.** Each platform is searched,
+     keyword after keyword (on Facebook each keyword in every chosen group, the groups taking
+     turns), until the user's "minutes without a new post" pass; then the next platform, round
+     after round, until N leads are kept or the user's hour limit passes. The hour limit counts
+     from when they pressed Start, includes your checks, and cuts a round short when it is reached.
+     If fewer than N leads are left after your drops, `report --drop ...` does not open the pages
+     yet: it searches the next round, which takes as long as a search, so run it in the
+     background. Each round does first the searches not done yet, then, deeper, those whose last
+     run found posts and had more. The date window gets wider (60, 120, 240 days, then a year)
+     after one full pass of the user's keywords and one more round with your new ones (or at once
+     when everything has been searched); the searches then run again for the older posts, the
+     keywords never searched coming first. Every post already found, kept or dropped, is skipped.
+     **After every round** (also the first, and also a round that found nothing) the output ends
+     with **KEYWORDS SO FAR** (the new posts each keyword found on each platform),
+     **KEYWORDS NEEDED** and **REVIEW NEEDED**. Then, **straight away and without asking the
+     user**: check the new posts and leads as before, and change the keywords on the same `report`
+     command so the next round finds more people who could become leads for what the user
+     promotes: `--add-keywords "a,b"` adds 5 to 10 new keywords (their questions, problems, needs,
+     comparisons, the everyday names of the thing, nearby subjects where the same people gather;
+     short, 1 to 4 words; add "near me" or a town only when the user named a place or a local
+     service), `--keywords-first "a,b"` moves the ones that found most (or new ones you trust most)
+     to the front, and `--drop-keywords "x"` retires ones that found nothing on any platform or only
+     off-topic posts. A keyword is never used twice. The user's own keywords stay first unless
+     they found nothing. Then the next round starts by itself. This repeats until N leads are kept,
+     the hour limit passes, nothing is left to search back to a year (more keywords help then), or
+     40 rounds have run. When the goal stops short, the Search results page shows **Search
+     again**: it gives the goal a new hour window from then and starts again from the user's own
+     date window; when your `report` command then ends with **REVIEW NEEDED**, carry on as
+     before. Each time it prints where the goal stands, for example `Lead goal: 3 of 10 leads
+     kept after your AI agent's check, after 2 rounds`; pass that on in one line, with the
+     keywords you added. `--stop-goal` ends the goal and opens the pages. Only the `report`
      right after a search or a round goes on searching: running `report` again later just opens
      the pages. Without `--review-first`, the rounds run straight on in the search itself. With
      `--no-form`, set the goal with `--lead-target N --max-hours H`, and the area with `--area "Leeds, UK"` (add `--area-only`, `--area-search`).
@@ -274,10 +290,22 @@ from step 2 (no request id needed then): the form shows them from the start.
 **Facebook groups.** Facebook's search across all posts rarely finds people asking: it mostly
 returns ads and posts from far away. Searching inside groups works far better, and **public groups
 can be searched without joining**. On the form:
-- **Find public groups about this** searches Facebook's groups for the first keywords (and the
-  user's town), in a tab that closes again, and lists up to 5 public groups at a time that the
-  user is not in yet, the most relevant and active first (name, members, posts a day, an open
-  link). The user ticks the ones to search inside; **Find 5 more groups** lists the next ones.
+- **Find public groups about this** looks in two places at once: Facebook's own group search
+  (for phrases about the subject, and the user's town), in a tab that closes again, and **you**:
+  the search prints `GROUP IDEAS NEEDED: ...` with a request id and writes
+  `leadfinder/group-ideas-needed.json`. Answer within two minutes, without asking the user: use
+  your web search (for example `site:facebook.com/groups <subject>`, lists of the best Facebook
+  groups for the subject) to find **public** Facebook groups where people who could become
+  leads gather, the biggest and busiest first, and write `leadfinder/group-ideas.json` as
+  `{"requestId": "<the id>", "groups": [{"url": "https://www.facebook.com/groups/...", "name": "...", "why": "..."}]}`
+  (up to 15 groups, links to the groups themselves). The tool opens each group's page to check
+  that it is public and how many members it has. The form lists up to 5 public groups at a time
+  that the user is not in yet, about the subject, the busiest and biggest first (name, members,
+  posts a day, an open link, and whether you found it on the web); groups selling cracks or free
+  downloads are left out. The user ticks the ones to search inside; **Find 5 more groups**
+  lists the next ones. With a Monitor, include `GROUP IDEAS NEEDED` in the filter. If you have no
+  web search, write `{"requestId": "<the id>", "groups": []}` at once (or start the search with
+  `--no-agent-web`) so the form doesn't wait the two minutes.
 - **Groups I belong to** reads the list of groups the user belongs to (facebook.com/groups/joins;
   it only reads).
 The tool never presses Join. To post replies in a group the user joins it themselves on Facebook
@@ -495,6 +523,35 @@ only). The stock model's drafts are good enough for most users. Fine-tuning is *
 this skill never does it or asks for it. If a user wants drafts that know their business even
 better, `references/fine-tuning-guide.md` explains their options, starting with the no-training
 ones.
+
+## Optional: a local Llama as the AI agent (`--agent llama`)
+
+For users without a capable AI agent, or to run without one: the search script asks a Llama
+model on their own computer the AI agent's questions itself and acts on the answers, in the same
+process, so nobody has to watch the output. Set it once with `node scripts/setup.js init --agent
+llama` (back with `--agent host`), or add `--agent llama` to `search` and `report`. It needs
+Ollama with a model, the same as **Optional: local Llama** above (`node scripts/draft.js check`).
+
+What it does, and what it can't:
+- **Checks** every post and comment lead against what the user promotes, a few at a time, as
+  JSON (a lead or not; whether the post itself asks for something), then runs `report` with the
+  drops. An item it gives no clear answer for is kept, for the user to judge on the pages.
+- **Lead goal:** after every round it reads the keyword report and adds, reorders or drops
+  keywords (never the user's own, no "near me" unless the user works locally), and the next round
+  starts, until the goal, the hour limit, or nothing left to search.
+- **Keyword ideas** on the form ("Ask my AI agent for keyword ideas") come from it.
+- **No web search:** the Facebook group finder uses Facebook's own group search only, and the web
+  search step for LinkedIn, X and Instagram (4b) is not done; search those in the browser or
+  leave them out.
+- **Replies:** the reply desk offers Llama only (no "my own AI agent").
+- If Ollama is not running, the search stops at `LLAMA NOT READY` with everything saved; start
+  it, then `node scripts/collect-browser.js report --agent llama` goes on from the same step.
+
+A small model judges less well than a large AI agent: the user should look over the pages before
+replying, and `llama3.1:8b` or bigger is recommended for the checks (`llama3.2:3b` is weak at them).
+
+`references/agent-protocol.md` lists every line the search prints for an AI agent and the exact
+answer to each, for any other agent (for example a Llama-based coding agent) that runs this skill.
 
 ## Security and privacy
 

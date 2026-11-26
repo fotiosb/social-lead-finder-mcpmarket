@@ -219,8 +219,9 @@ test('lead goal: where it stands, and why it stops', () => {
   assert.equal(s.open, true);
   assert.match(s.text, /Lead goal: 2 of 3 leads kept after your AI agent's check \(1 asking post, 1 in comments\), after 1 round\./);
   assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(4) } }).why, 'time');
-  assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(1), rounds: 3, lastNew: 0, emptyRounds: 1 } }).why, null, 'one round with nothing new: it searches again while there is time');
-  assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(1), rounds: 3, lastNew: 0, emptyRounds: 2 } }).why, 'exhausted');
+  assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(1), rounds: 3, lastNew: 0, emptyRounds: 5 } }).why, null, 'rounds with nothing new: it keeps searching while there is time');
+  assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(1), rounds: 3, exhausted: true, plan: { days: 365 } } }).why, 'exhausted', 'only when nothing is left to search');
+  assert.match(g({ ...one, goal: { ...one.goal, startedAt: at(1), rounds: 3, exhausted: true, plan: { days: 365 } } }).text, /every keyword was searched on every platform, back to 365 days/);
   assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(1), stopped: true } }).why, 'stopped');
   assert.equal(g({ ...one, goal: { ...one.goal, startedAt: at(1), rounds: review.GOAL_MAX_ROUNDS } }).why, 'rounds');
 });

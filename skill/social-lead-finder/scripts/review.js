@@ -276,12 +276,14 @@ export function mergeRound(run, result, round) {
   return { run: next, posts: a.posts, leads: a.leads, outside: a.outPosts };
 }
 
-export const GOAL_MAX_ROUNDS = 12;
+export const GOAL_MAX_ROUNDS = 40;
 
 /** "Search again": the goal gets a new time window from now, counting rounds afresh. */
 export function restartGoal(run, now = Date.now()) {
   if (!run?.goal?.target) throw new Error('This search has no lead goal.');
-  return { ...run, goal: { ...run.goal, startedAt: new Date(now).toISOString(), stopped: false, emptyRounds: 0, lastNew: null, awaiting: true, roundBase: run.goal.rounds || 1 } };
+  // a new time window, and every search again from the user's own date window (new posts may be there)
+  return { ...run, goal: { ...run.goal, startedAt: new Date(now).toISOString(), stopped: false, exhausted: false, emptyRounds: 0, lastNew: null, awaiting: true, roundBase: run.goal.rounds || 1,
+    plan: { days: run.goal.search?.days || run.goal.plan?.days || 30, jobs: {}, widened: [], base: [...(run.goal.search?.keywords || [])], baseDoneAt: null } } };
 }
 
 /** Leads in a run: posts that ask for something themselves, plus the comments that do. */
@@ -296,8 +298,8 @@ export function markAsking(run, yes = [], no = []) {
 
 /**
  * Where the lead goal stands: leads kept (after the AI agent's check, when it checks) against the
- * target. It stays open until the target is reached, the time limit passes, a round finds no new
- * post (the results ran out), GOAL_MAX_ROUNDS rounds were searched, or it is stopped.
+ * target. It stays open until the target is reached, the time limit passes, nothing is left to
+ * search back to a year (`exhausted`), GOAL_MAX_ROUNDS rounds were searched, or it is stopped.
  */
 export function goalStatus(run, now = Date.now()) {
   const g = run?.goal;
@@ -306,9 +308,9 @@ export function goalStatus(run, now = Date.now()) {
   const asking = run.posts.filter((p) => p.asks).length;
   const why = kept >= g.target ? 'reached' : g.stopped ? 'stopped'
     : now - (Date.parse(g.startedAt) || now) > (g.maxHours || 4) * 3600000 ? 'time'
-      : (g.emptyRounds || 0) >= 2 ? 'exhausted' : round - (g.roundBase || 0) >= GOAL_MAX_ROUNDS ? 'rounds' : null;
+      : g.exhausted ? 'exhausted' : round - (g.roundBase || 0) >= GOAL_MAX_ROUNDS ? 'rounds' : null;
   const said = { reached: '', stopped: 'stopped by you', time: `stopped: the ${g.maxHours || 4}-hour limit was reached`,
-    exhausted: 'stopped: two rounds in a row found no new posts (more keywords help)', rounds: `stopped after ${GOAL_MAX_ROUNDS} rounds` }[why];
+    exhausted: `stopped: every keyword was searched on every platform, back to ${g.plan?.days || 365} days (more keywords would help)`, rounds: `stopped after ${GOAL_MAX_ROUNDS} rounds` }[why];
   const checked = run.review === 'agent' ? ' kept after your AI agent\'s check' : '';
   return { target: g.target, kept, round, open: !why, why,
     text: `${why === 'reached' ? `Lead goal reached: ${kept} lead${kept === 1 ? '' : 's'}${checked}, goal ${g.target}` : `Lead goal: ${kept} of ${g.target} lead${g.target === 1 ? '' : 's'}${checked}`}`

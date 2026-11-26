@@ -70,7 +70,7 @@ test('search loop: keeps scrolling until the platform has the posts wanted, then
   const r = await runWith(searchPage({ first: 4, more: 4, max: 60, off: 3 }), { target: 12 });
   const items = saved(r);
   assert.equal(items.length, 12, "exactly the number wanted, never more");
-  assert.match(r.lines[0], /of 12 posts \(reached 12\); 6 off-topic dropped/);
+  assert.match(r.lines[0], /Quora: 12 of 12 posts from 2 of 2 searches \(reached 12\); 6 off-topic left out/);
   assert.ok(items.every((i) => /new kitchen cost/i.test(i.text)), 'off-topic questions are not saved');
   assert.ok(items.some((i) => i.foundVia === 'kitchen fitter') && items.some((i) => i.foundVia === 'new kitchen cost'), 'the keywords share the target');
   assert.ok(items.every((i) => typeof i.comments === 'number'), 'answer counts are numbers');
@@ -81,13 +81,13 @@ test('search loop: keeps scrolling until the platform has the posts wanted, then
 test('search loop: stops a platform when its results run out', skipNoBrowser, async () => {
   const r = await runWith(searchPage({ first: 5 }), { target: 100 });
   assert.equal(saved(r).length, 10);
-  assert.match(r.lines[0], /10 of 100 posts \(no more results/);
+  assert.match(r.lines[0], /10 of 100 posts from 2 of 2 searches \(all its searches done\)/);
 });
 
 test('search loop: stops a platform after the minutes without a new result', skipNoBrowser, async () => {
   const r = await runWith(searchPage({ first: 3, more: 3, max: 400, onTopic: false }), { target: 5, idleMin: 0.002 });
   assert.equal(r.saved.length, 0, 'nothing on-topic, nothing saved');
-  assert.match(r.lines[0], /0 of 5 posts \(stopped: no new post for/);
+  assert.match(r.lines[0], /0 of 5 posts from 1 of 2 searches \(stopped: no new post for/);
 });
 
 test('targetOf and idleOf keep the form numbers in range (idle at most 60 minutes)', () => {
@@ -130,10 +130,10 @@ test('lead goal: the next round searches deeper, skipping every post already fou
   assert.ok(run.lines.some((l) => /^Round 2: Quora: 6 of 6 posts/.test(l)));
 });
 
-test('lead goal: a round shows its progress on the form tab, searches in a new tab and adds what it finds to the run', skipNoBrowser, async () => {
+test('lead goal: a round shows its progress on the form tab, searches in a new tab, adds what it finds to the run, and leaves only the form tab', skipNoBrowser, async () => {
   const review = await import(pathToFileURL(path.join(SCRIPTS, 'review.js')).href);
   const pp = require('puppeteer-core');
-  const html = searchPage({ first: 4, more: 4, max: 60 });
+  const html = searchPage({ first: 4, more: 4, max: 12 });
   const r1 = await runWith(html, { target: 4, keywords: ['new kitchen cost'] });
   const run1 = review.makeRun(r1, { review: 'agent', goal: { target: 5, maxHours: 2,
     search: { platforms: ['quora'], keywords: ['new kitchen cost'], groups: [], days: 30, pace: 'normal', perPlatform: 3, idleMinutes: 5, scrolls: 1 } } });
@@ -156,10 +156,13 @@ test('lead goal: a round shows its progress on the form tab, searches in a new t
   try {
     // a round is slow on purpose (the pace); the test makes it quick
     out = await cb.goalRound(run1, { 'no-minimize': true }, { browser, pace: FAST });
+    var tabsLeft = (await browser.pages()).length;
   } finally { console.log = log; clearInterval(watch); await browser.close(); }
-  assert.equal(out.posts.length, 3, 'three new posts, as many as one round asks for');
+  assert.equal(tabsLeft, 1, 'the search tab is closed: only the form tab is left');
+  assert.ok(out.posts.length >= 6 && out.posts.length <= 8, `with a lead goal there is no number per platform: the new posts of the search (up to 12 less the 4 of round 1), not 3; got ${out.posts.length}`);
   assert.ok(out.posts.every((p) => !run1.posts.some((q) => q.url === p.url)), 'round 1 posts are skipped');
-  assert.deepEqual(out.posts.map((p) => p.id), ['p5', 'p6', 'p7']);
+  assert.deepEqual(out.posts.slice(0, 3).map((p) => p.id), ['p5', 'p6', 'p7']);
+  assert.equal(out.run.goal.plan.jobs['quora||new kitchen cost'].found, out.posts.length, 'the plan remembers what the search found');
   assert.ok(out.leads.length >= 1 && out.leads.every((l) => /^c\d+$/.test(l.id) && out.posts.some((p) => p.id === l.postId)), 'comment leads of the new posts, with ids');
   assert.equal(out.run.goal.rounds, 2);
   assert.ok(seen.some((t) => /Lead goal: 4 of 5 leads/.test(t)), 'the progress page shows the goal (the four questions found so far ask: they count)');
