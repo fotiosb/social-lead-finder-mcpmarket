@@ -1,6 +1,6 @@
 ---
 name: social-lead-finder
-description: Finds people asking questions related to whatever the user sells (any product, service or niche) on Facebook groups, Quora, Reddit, LinkedIn, X (Twitter), Instagram and TikTok - the user picks one, several or all. Searches in the user's own browser with their own logins at a slow, human pace (no API keys), with free web search and an optional ScrapeCreators key as alternatives. Ranks the questions by buying intent, freshness and how few replies they have, reads the comments under each post for more leads, and opens a reply desk where the user ticks what to answer and writes each reply or has it filled in by their own AI agent or a free local Llama model, then posts it with the platform's own button. Supports weekly sweeps that pick up only new questions. Use when the user wants leads, community questions to answer, social listening for buying intent, or reply drafts for these platforms. It never posts, comments or messages anyone by itself.
+description: Finds people asking about, or showing interest in, whatever the user promotes (any product, service, brand, niche or cause) on Facebook groups, Quora, Reddit, LinkedIn, X (Twitter), Instagram and TikTok - the user picks one, several or all. Searches in the user's own browser with their own logins at a slow, human pace (no API keys), with free web search and an optional ScrapeCreators key as alternatives. Ranks the questions by buying intent, freshness and how few replies they have, reads the comments under each post for more leads, and opens a reply desk where the user ticks what to answer and writes each reply or has it filled in by their own AI agent or a free local Llama model, then posts it with the platform's own button. Supports weekly sweeps that pick up only new questions. Use when the user wants leads, community questions to answer, social listening for buying intent, or reply drafts for these platforms. It never posts, comments or messages anyone by itself.
 license: Commercial. Licensed to the purchaser for their own use under MCP Market's buyer terms; do not resell or redistribute.
 metadata:
   version: 2.0.0
@@ -9,8 +9,8 @@ metadata:
 
 # Social Lead Finder
 
-Works for any business. The user says what they sell, who their customers are and which
-platforms to search. The skill then:
+Works for promoting anything: a product, a service, a shop, an app, a course or a cause. The
+user says what they promote, who a good lead is and which platforms to search. The skill then:
 
 1. Finds the questions those people ask on the chosen platforms: **Facebook groups, Quora,
    Reddit, LinkedIn, X (Twitter), Instagram and TikTok** (one, several or all).
@@ -37,7 +37,7 @@ platforms to search. The skill then:
 - **No personal data:** do not collect contact details or visit personal profiles. A lead is
   the public post or comment, its link, and the author's display name as shown there.
 - **Honest replies:** replies must be genuinely helpful, must not invent experiences or
-  results, and must disclose any affiliation if the business is mentioned. The drafting rules
+  results, and must disclose any affiliation if what the user promotes is mentioned. The drafting rules
   enforce this.
 - **User responsibility:** tell the user they are responsible for following each platform's
   rules (including its rules on automated access, and subreddit rules on self-promotion) and
@@ -75,11 +75,16 @@ browser is only used for them if the user accepts that risk (`--browser-ok`).
 
 ### 1. Learn what the user is looking for
 
-Ask these in plain words. The answers drive everything else.
+The skill works for promoting anything: a product, a service, a shop, an app, a course, a
+cause. Ask these in plain words. The answers drive everything else. (The search form also has a
+**What you are promoting** section, filled in from these answers; whatever the user changes there
+is saved back to `config.json`, so read `leadfinder/config.json` again after a search.)
 
-1. **Business:** name, what it does (one line), and where, if location matters.
-2. **Offerings:** which services or products should these conversations lead to?
-3. **Leads:** who is the ideal lead? For example "homeowners planning a kitchen renovation in Leeds".
+1. **What they promote:** a sentence or two: what it is, who it is for, and where, if location
+   matters. A name (business, brand or product) if they have one.
+2. **Products or services:** which ones should these conversations lead to?
+3. **Leads:** who is a good lead? For example "people asking which running shoes to buy" or
+   "homeowners planning a kitchen renovation in Leeds".
 4. **Subject matter:** what are those people talking about when they need you? Usually their
    problem, not your product name.
 5. **Exclusions:** words that mark competitors or other providers, for example "agency",
@@ -97,7 +102,7 @@ Ask these in plain words. The answers drive everything else.
    (no AI charges; the desk offers the one-time download, about 4.9 GB, and needs the free
    Ollama app), or by **you, their AI agent** (best quality, uses their AI plan). The
    `--drafting` setting below only sets who drafts for the ranked queue (step 7b).
-9. **Replies:** reply language, and whether replies may mention the business. The default is
+9. **Replies:** reply language, and whether replies may mention what they promote by name. The default is
    no; "soft" allows one mention with a disclosure.
 
 Save the answers (run again any time to change a field):
@@ -146,15 +151,20 @@ form** in the Social Lead Finder window, so the user decides each time what runs
 2. **Before anything opens**, tell the user, in your own words:
    - a separate window of their browser will open, with its own profile, so their everyday
      browser profile is not touched;
-   - it opens on a form listing every platform with its login status. There they choose what to
+   - every search starts in a new window whose only tab is the form (a Social Lead Finder
+     window still open from before is closed first; logins stay saved). The form lists every
+     platform with its login status, read from the window's cookies (no page is opened for it). There they choose what to
      search this time: one platform or several, logged in or not, plus the keywords, the date
      window, the speed of navigation (Normal (Human Like), Slower (Safer) or Slowest (Safest)),
      **how many posts to find per platform** and **how many minutes (up to 60)
      a platform may go without a new post before it stops**. They can also move a platform to
      free web search. The form opens with the settings of their last search, and whatever they
-     choose is saved for next time. Its keyword list is the business's saved keywords: one the
-     user unticks disappears and is no longer saved, one they type is added. Quote marks are
-     fine; Facebook, TikTok and Instagram search the words without them;
+     choose is saved for next time. At the top, **What you are promoting** (required) and who a
+     good lead is: you get them back before every check (below). Its keyword list is the saved
+     keywords: one the user unticks disappears and is no longer saved, one they type is added.
+     Quote marks are fine; Facebook, TikTok and Instagram search the words without them. Under
+     the keywords, quick ideas from simple rules, and a button that asks **you** for ideas (below);
+     the user presses an idea to add it;
    - for each chosen platform that isn't logged in, its login page opens and **they log in
      themselves** (the tool never sees passwords). The form notices each login by itself;
    - logins they make in that window stay saved there, so each platform needs logging in only
@@ -184,10 +194,13 @@ form** in the Social Lead Finder window, so the user decides each time what runs
    - It then prints **RESULTS**, one line per post with an id (`p1`, `p2`, ...: replies, text,
      link), and **LEADS IN COMMENTS**, one line per comment that could be a lead (`c1`, `c2`, ...:
      the post it is on, score, author, text), and ends with **REVIEW NEEDED**.
-   - **Check them now, before the user sees them.** Word matching can't judge meaning: read each
-     post and each lead against what the business offers and who its customers are (step 1). Drop
-     the ones that are not really about it, for example "can I bathe my baby in the kitchen sink"
-     for a kitchen fitter, a landlord weighing up a new roof, or a restaurant's cooling costs:
+   - **Check them now, before the user sees them.** Right before REVIEW NEEDED it prints
+     **WHAT THE USER PROMOTES**, the products or services and **GOOD LEADS**, as saved from the
+     form. That is the yardstick, not the keywords and not anything said earlier in the chat (the
+     user may have changed it). Word matching can't judge meaning: read each post and each lead
+     against it. Drop the ones that are not real leads for it, for example "can I bathe my baby in
+     the kitchen sink" for a kitchen fitter, a running club's race results for a shoe shop, or a
+     seller's own advert:
      `node scripts/collect-browser.js report --drop p3,p8,c2` (a dropped post takes its leads with
      it; plain `report` when everything is fine). When unsure, keep it.
      **A comment is a real lead when its writer shows interest in the subject:** they ask for
@@ -205,8 +218,8 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      closes it there or closes the window.
    - **Lead goal.** When the user set one on the form ("keep searching until I have N leads"),
      the listing ends with **LEAD GOAL** too. Leads are the comment leads plus the posts marked
-     `asks` (the post itself asks for something: a price, a recommendation, a question about
-     the work). Check the same way, and correct the marks where the words mislead, for example a
+     `asks` (the post itself asks for something: a price, a recommendation, where to get it,
+     how it works). Check the same way, and correct the marks where the words mislead, for example a
      seller's rhetorical "How much do new cabinets cost?" you keep as a post but is not someone
      asking: `--not-asking p21` (or `--asking p9` for one that asks without the usual words),
      on the same `report` command as your drops. If fewer than N leads are left
@@ -245,10 +258,31 @@ form** in the Social Lead Finder window, so the user decides each time what runs
    - If a search page asks for a login or shows a security check mid-run, the window is restored
      and the form asks the user to sort it out there or skip that platform; the run continues.
 
-**Facebook groups.** Facebook's search across all posts rarely finds local customers. On the
-form, **Find my groups** reads the list of groups the user belongs to (a tab opens on
-facebook.com/groups/joins and closes again; it only reads) and shows them as checkboxes;
-suggest ticking the local ones. With `--no-form`, pass `--groups <links>`.
+**Keyword ideas from you (KEYWORD IDEAS NEEDED).** When the user presses **Ask my AI agent for
+keyword ideas** on the form, the search prints `KEYWORD IDEAS NEEDED: ...` with a request id and
+writes `leadfinder/keyword-ideas-needed.json` (what is promoted, good leads, the keywords already
+chosen, the area, the platforms). Answer within a minute or two, without asking the user: read
+it, then write `leadfinder/keyword-ideas.json` as
+`{"requestId": "<the id>", "ideas": [{"keyword": "...", "why": "..."}]}` with 12 to 15 short
+keywords (1 to 4 words, the words those people type: questions, problems, needs, comparisons,
+everyday names, nearby subjects where they gather; no hashtags, no brands they do not sell). The
+form shows them at once; the user picks. So while the search runs in the background, watch its
+output for this line as well as for LOGIN NEEDED and the end (with a Monitor, include
+`KEYWORD IDEAS NEEDED` in the filter). You may also write the file before the search with ideas
+from step 2 (no request id needed then): the form shows them from the start.
+
+**Facebook groups.** Facebook's search across all posts rarely finds people asking: it mostly
+returns ads and posts from far away. Searching inside groups works far better, and **public groups
+can be searched without joining**. On the form:
+- **Find public groups about this** searches Facebook's groups for the first keywords (and the
+  user's town), in a tab that closes again, and lists up to 5 public groups at a time that the
+  user is not in yet, the most relevant and active first (name, members, posts a day, an open
+  link). The user ticks the ones to search inside; **Find 5 more groups** lists the next ones.
+- **Groups I belong to** reads the list of groups the user belongs to (facebook.com/groups/joins;
+  it only reads).
+The tool never presses Join. To post replies in a group the user joins it themselves on Facebook
+(some groups ask questions first or need an admin's approval). When you suggest groups in the
+chat, say the same. With `--no-form`, pass `--groups <links>`.
 
 **Fallbacks, when the form can't be used** (the user prefers to choose in the chat, or the window
 can't show a page), add `--no-form`:
@@ -341,7 +375,7 @@ What you dropped after the search (`report --drop`) stays dropped here. Word mat
 judge meaning, so **then check the new questions you have not checked yet**, such as web search
 results, yourself: run
 `node scripts/review.js list --status new --json --top 100` (add `--fresh` on a weekly sweep),
-read each one against what the business offers and who its customers are (step 1), and mark the
+read each one against what the user promotes and who a good lead is (step 1), and mark the
 ones that are not about that, for example a landlord weighing up roof repairs for a kitchen
 fitter, or a restaurant's cooling costs:
 `node scripts/review.js set <id> <id> --status off-topic`. Off-topic posts are hidden from the

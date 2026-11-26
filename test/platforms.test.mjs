@@ -280,7 +280,7 @@ test('drafting: platform notes, comment context, character limits, voice example
   assert.deepEqual(draft.flagReply('y'.repeat(281), s, { platform: 'reddit' }), []);
 
   const sys = draft.systemPrompt({ business: { name: 'Glow' }, reply: { tone: 'warm', language: 'English', maxWords: 120, mentionBusiness: 'never', examples: ['We always start with a consultation.'] } });
-  assert.match(sys, /Examples of how this business writes/);
+  assert.match(sys, /Examples of how they write/);
   assert.match(sys, /We always start with a consultation\./);
   assert.match(sys, /Reddit, LinkedIn, X, Instagram and TikTok/);
 });

@@ -72,7 +72,10 @@ test('hasLogin: the platform session cookie, on its own domain, not expired', ()
   assert.equal(cb.hasLogin(cookies, 'instagram', now), false);
   assert.equal(cb.hasLogin(cookies, 'linkedin', now), true);
   assert.equal(cb.hasLogin(cookies, 'x', now), false);
-  assert.equal(cb.hasLogin(cookies, 'quora', now), null, 'Quora is checked on the page');
+  assert.equal(cb.hasLogin(cookies, 'quora', now), false, 'no Quora login token');
+  // Quora: its login token (m-lat); the visitor cookies every browser gets (m-b) do not count
+  assert.equal(cb.hasLogin([{ name: 'm-b', domain: '.quora.com', value: 'v', expires: -1 }], 'quora', now), false);
+  assert.equal(cb.hasLogin([{ name: 'm-lat', domain: '.quora.com', value: 'token', expires: now / 1000 + 3600 }], 'quora', now), true);
 });
 
 test('searchUrl: each platform, with its date filter', () => {

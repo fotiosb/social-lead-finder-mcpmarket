@@ -68,10 +68,11 @@ export function loadSettings(opts = {}) {
 function context(s) {
   const b = s.business || {};
   return [
-    b.name && `Business: ${b.name}${b.description ? ` - ${b.description}` : ''}`,
-    s.offerings?.length && `Offers: ${s.offerings.join('; ')}`,
-    b.location && `Location: ${b.location}`,
-    s.leadProfile && `Ideal lead: ${s.leadProfile}`,
+    b.description && `What is promoted: ${b.description}`,
+    b.name && `Name: ${b.name}`,
+    s.offerings?.length && `Products or services: ${s.offerings.join('; ')}`,
+    b.location && `Area: ${b.location}`,
+    s.leadProfile && `Good leads: ${s.leadProfile}`,
     s.subjectMatter && `Subject matter: ${s.subjectMatter}`,
   ].filter(Boolean).join('\n');
 }
@@ -83,8 +84,8 @@ export function systemPrompt(s) {
     ? `You may mention ${business.name} at most once, only at the end and only if it genuinely helps, and if you do you must include this disclosure: "${disclosure}"`
     : 'Do not mention any business, brand, product or company by name, and do not invite people to message you.';
   return [
-    'You draft replies to questions people post in online communities and social networks (Facebook groups, Quora, Reddit, LinkedIn, X, Instagram and TikTok). A person who works for the business below reviews every draft and posts it under their own name.',
-    context(s) || 'Business: an experienced professional in this field.',
+    'You draft replies to questions people post in online communities and social networks (Facebook groups, Quora, Reddit, LinkedIn, X, Instagram and TikTok). A person who promotes what is described below reviews every draft and posts it under their own name.',
+    context(s) || 'What is promoted: products or services in this field, by someone experienced in it.',
     'Rules:',
     '- Answer the actual question first, accurately and in plain language. Be genuinely useful even if the reader never becomes a customer.',
     `- Tone: ${reply.tone}. Write in ${reply.language}. Keep it under ${reply.maxWords} words.`,
@@ -95,7 +96,7 @@ export function systemPrompt(s) {
     '- No hashtags. No emojis unless the original post uses them.',
     '- Follow the platform note in each request: length and style differ by platform.',
     '- Output only the reply text: no preamble, no quotation marks, no sign-off name.',
-    ...(list(reply.examples).length ? ['Examples of how this business writes (match the voice, never copy the content):', ...list(reply.examples).slice(0, 5).map((e) => `- """${String(e).slice(0, 600)}"""`)] : []),
+    ...(list(reply.examples).length ? ['Examples of how they write (match the voice, never copy the content):', ...list(reply.examples).slice(0, 5).map((e) => `- """${String(e).slice(0, 600)}"""`)] : []),
   ].join('\n');
 }
 
@@ -111,7 +112,7 @@ export function userPrompt(item, angle) {
 
 export function suggestPrompt(s) {
   return [
-    'You help a business find people online who need what it offers.',
+    'You help someone find people online who could want what they promote (a product, a service, a brand or a cause).',
     context(s),
     s.keywords.length ? `Keywords already used: ${s.keywords.join(', ')}` : '',
     '',
@@ -273,7 +274,7 @@ function selectItems(queue, s, opts) {
 
 async function suggest(opts) {
   const s = loadSettings(opts);
-  if (!context(s)) throw new Error('Fill in business, offerings, leadProfile or subjectMatter first (setup.js init --offerings ... --lead ... --subject ...).');
+  if (!context(s)) throw new Error('Describe what is promoted first: the search form asks for it, or setup.js init --description "..." --lead "..." --offerings "a,b".');
   if (opts.brief) {
     return console.log(JSON.stringify({
       instructions: 'Answer this prompt yourself, show both lists to the user, then save the keywords they keep with: node setup.js init --keywords "a,b,c"',

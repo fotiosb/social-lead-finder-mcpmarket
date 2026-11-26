@@ -52,6 +52,7 @@
 //   common: [--browser chrome|edge|brave|chromium|vivaldi|<path to the browser>]
 import fs from 'node:fs';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
@@ -63,6 +64,8 @@ import { onTopic, tidyCounts, topicTerms, scoreItem, parseWhen, keywordHits, nor
 import { makeRun, saveRun, loadRun, dropFromRun, runListing, writeReports, addWebResults, mergeRound, goalStatus, leadCount, markAsking, restoreInRun, restartGoal } from './review.js';
 import { startDesk, deskItems, loadDesk, saveDesk, deskItem, mergeDrafts, findReplyBox, isDeskUrl, deskView, draftsNeededFile, ONE_LINE } from './desk.js';
 import { loadSettings, llamaStatus, pullModel, draftWithLlama, systemPrompt, cleanReply, flagReply, ANGLES, PLATFORM_NOTES } from './draft.js';
+import { profileOf, checkProfile, applyProfile, reviewContext, quickIdeas, ideasBrief, readIdeas, IDEAS_FILE, IDEAS_BRIEF, LIMITS as PROFILE_LIMITS } from './profile.js';
+import { facebookGroupCards, rankGroups, groupQueries, GROUPS_PER_TURN } from './groups.js';
 
 const isMain = () => !!process.argv[1] && path.resolve(fileURLToPath(import.meta.url)).toLowerCase() === path.resolve(process.argv[1]).toLowerCase();
 const DIR = path.resolve('leadfinder');
@@ -80,7 +83,7 @@ const EXIT_FORM = 5;
 
 export const SITES = {
   facebook: { name: 'Facebook', domain: 'facebook.com', home: 'https://www.facebook.com/', login: 'https://www.facebook.com/login/', cookies: ['c_user'] },
-  quora: { name: 'Quora', domain: 'quora.com', home: 'https://www.quora.com/', login: 'https://www.quora.com/', cookies: null },
+  quora: { name: 'Quora', domain: 'quora.com', home: 'https://www.quora.com/', login: 'https://www.quora.com/', cookies: ['m-lat'] },
   reddit: { name: 'Reddit', domain: 'reddit.com', home: 'https://www.reddit.com/', login: 'https://www.reddit.com/login/', cookies: ['reddit_session'] },
   tiktok: { name: 'TikTok', domain: 'tiktok.com', home: 'https://www.tiktok.com/', login: 'https://www.tiktok.com/login', cookies: ['sessionid', 'sid_tt'] },
   x: { name: 'X', domain: 'x.com', home: 'https://x.com/home', login: 'https://x.com/i/flow/login', cookies: ['auth_token'] },
@@ -130,16 +133,30 @@ function evalIn(page, fn, arg, ms = 20000) {
 // Where a post keeps its comments closed until asked: TikTok's video page shows them only after its
 // comment button is pressed, in a side panel that scrolls on its own (scrolling the page itself
 // moves on to the next video).
-const COMMENT_PANEL = { tiktok: { open: '[data-e2e="comment-icon"]', item: '[data-e2e="comment-level-1"]' } };
+// The video page is a feed: the first comment button is the one of the video in the address.
+// `panel` shows the panel is open (its comment box), even before its comments have loaded.
+const COMMENT_PANEL = { tiktok: { open: '[data-e2e="comment-icon"]', item: '[data-e2e="comment-level-1"]', panel: '[data-e2e="comment-input"]' } };
 
-/** Opens the comments of the post on this page, where they start closed (read-only: it only shows them). */
-async function openComments(page, p) {
+/**
+ * Opens the comments of the post on this page, where they start closed (read-only: it only shows
+ * them). A click that comes before the page is ready does nothing, so it waits for the button and
+ * tries again, up to three times; once the panel is open it only waits (another click would close it).
+ */
+export async function openComments(page, p, { tries = 3, waitMs = 8000 } = {}) {
   const spec = COMMENT_PANEL[p];
-  if (!spec || await page.$(spec.item)) return;
-  const btn = await page.$(spec.open);
-  if (!btn) return;
-  await btn.click().catch(() => evalIn(page, (sel) => document.querySelector(sel)?.click(), spec.open));
-  await page.waitForSelector(spec.item, { timeout: 8000 }).catch(() => {});
+  if (!spec) return;
+  const has = async (sel) => !!(await page.$(sel).catch(() => null));
+  for (let k = 0; k < tries; k++) {
+    if (await has(spec.item)) return;
+    if (await has(spec.panel)) { await page.waitForSelector(spec.item, { timeout: waitMs }).catch(() => {}); return; }
+    await page.waitForSelector(spec.open, { timeout: 10000 }).catch(() => {});
+    const btn = await page.$(spec.open).catch(() => null);
+    if (!btn) return;
+    await btn.click().catch(() => evalIn(page, (sel) => document.querySelector(sel)?.click(), spec.open));
+    const ok = await page.waitForFunction((a, b) => !!(document.querySelector(a) || document.querySelector(b)), { timeout: waitMs }, spec.item, spec.panel).then(() => true).catch(() => false);
+    if (ok) { if (!(await has(spec.item))) await page.waitForSelector(spec.item, { timeout: waitMs }).catch(() => {}); return; }
+    await sleep(2000 * (k + 1));
+  }
 }
 
 /**
@@ -152,7 +169,7 @@ export function emptyCommentsReason(spec) {
   const login = /log ?in to (?:see|view|read|comment|join|post)|sign up (?:to|for) (?:see|view)|log in to tiktok/i.test(text)
     || !!document.querySelector('[data-e2e="login-modal"], #loginContainer, [data-e2e="comment-login"]');
   if (login) return 'login';
-  if (spec && document.querySelector(spec.item)) return 'panel';
+  if (spec && (document.querySelector(spec.item) || (spec.panel && document.querySelector(spec.panel)))) return 'panel';
   if (spec && document.querySelector(spec.open)) return 'button';
   return 'nothing';
 }
@@ -294,12 +311,25 @@ async function devtoolsUp(port) {
   try { const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1500) }); return r.ok; } catch { return false; }
 }
 
-/** Opens the Social Lead Finder window (or reuses the one already open) and connects to it. */
-async function openWindow(opts, { quiet = false } = {}) {
+/**
+ * Opens the Social Lead Finder window (or reuses the one already open) and connects to it.
+ * `fresh`: a window already open is closed first, so it starts as a new window with one tab.
+ */
+async function openWindow(opts, { quiet = false, fresh = false } = {}) {
   const pp = loadPuppeteer();
-  const state = readJson(STATE, null);
+  let state = readJson(STATE, null);
   let note = null;
+  if (fresh && state?.port && await devtoolsUp(state.port)) {
+    const old = await pp.connect({ browserURL: `http://127.0.0.1:${state.port}`, defaultViewport: null }).catch(() => null);
+    await old?.close().catch(() => {});
+    // wait until that browser has really gone, so the new one does not hand over to it
+    for (let i = 0; i < 30 && await devtoolsUp(state.port); i++) await sleep(500);
+    await sleep(1500);
+    fs.rmSync(STATE, { force: true }); state = null;
+  }
+  let launched = false;
   if (!(state?.port && await devtoolsUp(state.port))) {
+    launched = true;
     const pick = chooseBrowser({ wanted: typeof opts.browser === 'string' ? opts.browser : typeof opts.chrome === 'string' ? opts.chrome : undefined });
     note = pick.note;
     fs.mkdirSync(PROFILE, { recursive: true });
@@ -311,7 +341,7 @@ async function openWindow(opts, { quiet = false } = {}) {
     const child = spawn(pick.exe, [
       `--remote-debugging-port=${port}`, `--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check',
       '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
-      '--new-window', 'about:blank',
+      'about:blank',
     ], { detached: true, stdio: 'ignore' });
     child.unref();
     let up = false;
@@ -323,6 +353,8 @@ async function openWindow(opts, { quiet = false } = {}) {
   const browser = await pp.connect({ browserURL: `http://127.0.0.1:${port}`, defaultViewport: null });
   const pages = await browser.pages();
   const page = pages.find((p) => p.url() === 'about:blank') || pages[0] || await browser.newPage();
+  // a new window has exactly one tab (anything Chrome brings back by itself is closed)
+  if (launched) for (const t of pages) if (t !== page) await t.close().catch(() => {});
   if (note && !quiet) console.log(note);
   return { browser, page };
 }
@@ -342,7 +374,7 @@ async function getCookies(browser) {
   try { return (await s.send('Storage.getCookies')).cookies || []; } finally { await s.detach().catch(() => {}); }
 }
 
-/** True when the cookies show a logged-in session for that platform (Quora is checked on the page). */
+/** True when the cookies show a logged-in session for that platform (null: it has no such cookie). */
 export function hasLogin(cookies, platform, now = Date.now()) {
   const site = SITES[platform];
   if (!site?.cookies) return null;
@@ -1427,7 +1459,12 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
         await setWindow(replyTab, 'normal');
         return { html: `${esc(name)} ${wall === 'login' ? 'wants you to log in' : 'is showing a security check'} in the tab that just opened. Sort it out there, then press the button again. Your reply is copied too.` };
       }
-      const r = await replyTab.evaluate(findReplyBox, { kind: it.kind, platform: it.platform, snippet: it.kind === 'comment' ? it.text : '', replyStart: text }).catch(() => ({ ok: false }));
+      // TikTok keeps the comments (and their box) in a panel that opens from its button
+      if (COMMENT_PANEL[it.platform]) { await openComments(replyTab, it.platform); await wait([1.5, 2.5]); }
+      const find = () => replyTab.evaluate(findReplyBox, { kind: it.kind, platform: it.platform, snippet: it.kind === 'comment' ? it.text : '', replyStart: text }).catch(() => ({ ok: false }));
+      // a page that is still loading has no box yet: one more try a few seconds later
+      let r = await find();
+      if (!r?.ok) { await wait([3, 5]); r = await find(); }
       if (r?.ok) {
         const lines = ONE_LINE.has(it.platform) ? [text.replace(/\s*\n+\s*/g, ' ').trim()] : text.split(/\r?\n/);
         for (const [k, line] of lines.entries()) {
@@ -1442,7 +1479,10 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
       if (!r?.ok) return { html: `The ${esc(name)} page is open in the next tab, but its reply box wasn't found. Your reply is copied: click ${esc(name)}'s reply box there, press Ctrl+V, and post it with ${esc(name)}'s own button.` };
       const under = it.kind === 'comment' && r.how === 'post'
         ? ` ${esc(it.author || 'Their')}'s comment had no Reply button that could be found, so it is in the post's main box; you may prefer to paste it under their comment instead (it is copied).` : '';
-      return { html: `Your reply is in ${esc(name)}'s reply box in the next tab (and copied).${under} Check it there and press ${esc(name)}'s own button to post it, then come back to this tab and press <b>Mark as posted</b>.` };
+      // Quora saves an answer box's text as a draft at once: say where it stays if it is not posted
+      const draftNote = it.platform === 'quora' && r.how === 'post'
+        ? ' If you decide not to post it, Quora keeps it as an answer draft: discard it under Answer &gt; Drafts (quora.com/drafts).' : '';
+      return { html: `Your reply is in ${esc(name)}'s reply box in the next tab (and copied).${under}${draftNote} Check it there and press ${esc(name)}'s own button to post it, then come back to this tab and press <b>Mark as posted</b>.` };
     } catch (e) {
       if (!isConnected(browser)) { finish('closed'); return { error: 'The window was closed.' }; }
       return { error: `Could not open ${name}: ${e.message.split('\n')[0]}. Your reply is copied.` };
@@ -1603,7 +1643,8 @@ async function finishRun(result, skipped, opts, browser, goal = null, area = nul
   runListing(run);
   if (review === 'agent') {
     browser?.disconnect(); // the window stays open for the pages
-    console.log('\nREVIEW NEEDED: check every post (p..) and lead (c..) above against the business. Drop the ones that are not really about it'
+    printReviewContext();
+    console.log('REVIEW NEEDED: check every post (p..) and lead (c..) above against what the user promotes (above). Drop the ones that are not real leads for it'
       + ' and open the pages: node scripts/collect-browser.js report --drop p3,c7 (or just `report` when all are fine).');
     if (run.goal) {
       saveRun({ ...run, goal: { ...run.goal, awaiting: true } });
@@ -1650,7 +1691,8 @@ async function report(opts) {
     saveRun(seen(run));
     console.log(`\nREVIEW NEEDED: ${unseen.length} new web search result${unseen.length === 1 ? '' : 's'} to check first:`);
     runListing({ ...run, posts: unseen, leads: [] }, (l) => { if (!/^(LEADS IN COMMENTS|RESULTS)/.test(l)) console.log(l); });
-    console.log('Drop the ones that are not really about the business and open the pages: node scripts/collect-browser.js report --drop p40 (or just `report`).');
+    printReviewContext();
+    console.log('Drop the ones that are not real leads for what the user promotes and open the pages: node scripts/collect-browser.js report --drop p40 (or just `report`).');
     return;
   }
   run = seen(run);
@@ -1682,7 +1724,8 @@ async function report(opts) {
       saveRun({ ...run, goal: { ...run.goal, awaiting: true } });
       console.log(`\nRound ${now.round}: ${r.posts.length} new post${r.posts.length === 1 ? '' : 's'} and ${r.leads.length} new possible lead${r.leads.length === 1 ? '' : 's'}.`);
       runListing({ ...run, posts: r.posts, leads: r.leads, droppedItems: { posts: r.outside || [], leads: [] } });
-      console.log(`\nREVIEW NEEDED: check the new posts and leads above the same way: node scripts/collect-browser.js report --drop p40,c9 (or just \`report\`).`
+      printReviewContext();
+      console.log(`REVIEW NEEDED: check the new posts and leads above the same way: node scripts/collect-browser.js report --drop p40,c9 (or just \`report\`).`
         + ` ${now.text} After the check it searches again while the goal is not reached; --add-keywords "a,b" adds keywords, --stop-goal ends it and opens the pages.`);
       return;
     }
@@ -1699,6 +1742,20 @@ async function report(opts) {
     console.log(`Search again: a new ${again.goal.maxHours}-hour window from now for the lead goal.`);
     return report({ ...opts, drop: undefined, restore: undefined, asking: undefined, 'not-asking': undefined, 'add-keywords': undefined, 'stop-goal': false, drafts: undefined, list: false });
   }
+}
+
+/** What the user promotes and the leads they want, printed for the AI agent before its check. */
+function printReviewContext() {
+  const ctx = reviewContext(readConfig());
+  console.log(ctx ? `\n${ctx}` : '\nWHAT THE USER PROMOTES: not described yet (ask them, then: setup.js init --description "..." --lead "...").');
+}
+
+/** Keyword ideas the AI agent wrote before (shown on the form until it asks for new ones). */
+function earlierIdeas() {
+  const list = readIdeas(IDEAS_FILE());
+  if (!list?.length) return null;
+  let at = new Date().toISOString(); try { at = fs.statSync(IDEAS_FILE()).mtime.toISOString(); } catch { /* none */ }
+  return { status: 'ready', at, list, earlier: true };
 }
 
 async function closeWindow(browser, opts) {
@@ -1801,7 +1858,7 @@ async function searchWithForm(opts) {
   const formMinutes = Number(opts['form-timeout'] || 30);
   const loginMinutes = Number(opts['login-timeout'] || 30);
   const state = {
-    phase: 'checking', business: cfg.business?.name || cfg.name || '',
+    phase: 'checking',
     platforms: PLATFORMS.map((p) => ({
       id: p, name: SITES[p].name, loggedIn: null, risky: BROWSER_RISKY.includes(p), riskAccepted: allowed.includes(p) || !!opts['accept-risk'], source: by[p],
       choice: firstChoice(p, { pre, skip, allowed, acceptRisk: !!opts['accept-risk'], fromCommand: list(opts.platforms).length > 0, last, source: by[p], saved: chosenCfg.includes(p) }),
@@ -1815,7 +1872,8 @@ async function searchWithForm(opts) {
     limits: { perPlatformMax: TARGET_MAX, idleMax: IDLE_MAX, goalMax: GOAL_MAX, hoursMax: HOURS_MAX },
     groups: list(opts.groups).length ? list(opts.groups) : Array.isArray(cfg.facebookGroups) ? cfg.facebookGroups : [],
     area: typeof opts.area === 'string' ? opts.area : typeof last.area === 'string' ? last.area : String(cfg.business?.location || ''),
-    areaMode: last.areaMode === 'only' ? 'only' : 'first', areaSearch: !!last.areaSearch, fbGroups: null, loginCheck: null, goalRoundPosts: GOAL_ROUND_POSTS,
+    areaMode: last.areaMode === 'only' ? 'only' : 'first', areaSearch: !!last.areaSearch, fbGroups: null, fbDiscover: null, loginCheck: null, goalRoundPosts: GOAL_ROUND_POSTS,
+    profile: profileOf(cfg), profileLimits: PROFILE_LIMITS, ideas: earlierIdeas(),
     login: {}, progress: {}, wall: null, skipped: [], message: '',
   };
   const P = (id) => state.platforms.find((p) => p.id === id);
@@ -1846,9 +1904,11 @@ async function searchWithForm(opts) {
       if (c.leadTarget && !leadTarget) return { error: `Lead goal: choose a number from 1 to ${GOAL_MAX}.` };
       if (leadTarget && !maxHours) return { error: `Stop the lead goal after: choose a number of hours from 1 to ${HOURS_MAX}.` };
       if (leadTarget && c.comments === false) return { error: 'The lead goal counts the leads in comments: tick "Also read the comments".' };
+      const pr = checkProfile(c.profile || {});
+      if (pr.error) return { error: pr.error };
       state.phase = 'starting';
       resolveChoice({ search, web, notNow, keywords, days, pace: PACES[c.pace] ? c.pace : 'normal', groups, acceptRisk: !!c.acceptRisk, restart: !!c.restart, perPlatform: targetOf(n), idleMinutes: idleOf(m), comments: c.comments !== false, leadTarget, maxHours: maxHours || 4,
-        area, areaMode, areaSearch: !!c.areaSearch && !!area, startedAt: new Date().toISOString() });
+        area, areaMode, areaSearch: !!c.areaSearch && !!area, startedAt: new Date().toISOString(), profile: pr.profile });
       return { ok: true };
     },
     async onAction(a) {
@@ -1858,10 +1918,17 @@ async function searchWithForm(opts) {
         if (state.loginCheck === 'checking') return;
         state.loginCheck = 'checking';
         for (const p of state.platforms) p.loggedIn = null;
-        try { await refreshLogins(true); } finally { state.loginCheck = new Date().toISOString(); }
+        try { await refreshLogins(); } finally { state.loginCheck = new Date().toISOString(); }
         return;
       }
       if (a?.type === 'fb-groups' && browser && state.phase === 'choose') { await findGroups(); return; }
+      if (a?.type === 'fb-discover' && browser && state.phase === 'choose') { await discoverGroups(a); return; }
+      if (a?.type === 'quick-ideas') {
+        const p = a.profile || {};
+        return { ideas: quickIdeas({ description: String(p.description || ''), leads: String(p.leads || ''), offerings: Array.isArray(p.offerings) ? p.offerings.map(String) : [],
+          keywords: Array.isArray(a.keywords) ? a.keywords.map(String) : [], area: String(a.area || '') }) };
+      }
+      if (a?.type === 'ideas' && state.phase === 'choose') return askIdeas(a);
       if (a?.type === 'reopen' && SITES[a.platform] && browser) {
         let t = loginTabs[a.platform];
         if (!t || t.isClosed()) { t = loginTabs[a.platform] = await browser.newPage(); await t.goto(SITES[a.platform].login, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {}); }
@@ -1870,22 +1937,60 @@ async function searchWithForm(opts) {
     },
   });
   const pace = () => PACES[state.pace] || PACES.normal;
-  async function refreshLogins(withQuora) {
+  // from the cookies only: no tab is opened next to the form to check a login
+  async function refreshLogins() {
     const cookies = await getCookies(browser);
-    for (const p of state.platforms) {
-      const s = hasLogin(cookies, p.id);
-      if (s !== null) p.loggedIn = s;
-      else if (withQuora) {
-        const t = await browser.newPage();
-        try {
-          await t.goto(SITES[p.id].home, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
-          await wait(pace().load);
-          let w = await tabWall(t);
-          if (w === 'check') w = await showCheck(p, t);
-          p.loggedIn = w === 'check' ? null : w !== 'login';
-        } finally { await t.close().catch(() => {}); await formTab?.bringToFront().catch(() => {}); }
+    for (const p of state.platforms) { const s = hasLogin(cookies, p.id); if (s !== null) p.loggedIn = s; }
+  }
+  // Keyword ideas from the user's AI agent: the form leaves a brief, the agent (which watches this
+  // script's output) writes leadfinder/keyword-ideas.json, and the form shows the ideas as they come.
+  let ideasTimer = null;
+  function askIdeas(a) {
+    const pr = checkProfile(a.profile || {});
+    if (pr.error) return { error: pr.error };
+    const requestId = crypto.randomBytes(4).toString('hex');
+    const keywords = (Array.isArray(a.keywords) ? a.keywords : []).map(String).slice(0, 30);
+    const platforms = (Array.isArray(a.platforms) ? a.platforms : []).filter((p) => SITES[p]);
+    writeJson(IDEAS_BRIEF(), ideasBrief({ profile: pr.profile, keywords, area: String(a.area || '').slice(0, 120), platforms, requestId }));
+    state.ideas = { status: 'waiting', requestId, at: new Date().toISOString(), list: state.ideas?.list || [] };
+    console.log(`\nKEYWORD IDEAS NEEDED: the user pressed "Ask my AI agent for keyword ideas" in the form. Read leadfinder/keyword-ideas-needed.json and write leadfinder/keyword-ideas.json as it says, with "requestId": "${requestId}". The form shows the ideas as soon as the file is saved; the search waits for the user to press Start.`);
+    clearInterval(ideasTimer);
+    const until = Date.now() + 5 * 60000;
+    ideasTimer = setInterval(() => {
+      const list = readIdeas(IDEAS_FILE(), { requestId });
+      if (list?.length) { state.ideas = { status: 'ready', requestId, at: new Date().toISOString(), list }; clearInterval(ideasTimer); console.log(`Keyword ideas from the AI agent are on the form: ${list.length}.`); }
+      else if (Date.now() > until || state.phase !== 'choose') { if (state.ideas?.status === 'waiting') state.ideas = { ...state.ideas, status: 'timeout' }; clearInterval(ideasTimer); }
+    }, 2000);
+    return { ok: true };
+  }
+  // "Find public groups about this": Facebook's group search for the first keywords (and the town),
+  // read in a tab that closes again; up to 5 new public groups each time it is pressed
+  async function discoverGroups(a) {
+    if (state.fbDiscover?.status === 'looking') return;
+    const prev = state.fbDiscover?.list || [];
+    state.fbDiscover = { status: 'looking', list: prev };
+    const keywords = (Array.isArray(a.keywords) && a.keywords.length ? a.keywords : state.selectedKeywords).map(String).slice(0, 10);
+    const area = String(a.area ?? state.area ?? '');
+    const terms = [...keywords, ...(Array.isArray(a.offerings) ? a.offerings.map(String) : [])];
+    const exclude = [...prev.map((g) => g.url), ...(state.groups || []), ...(state.fbGroups?.list || []).map((g) => g.url)];
+    const t = await browser.newPage();
+    const cards = [];
+    try {
+      for (const [i, q] of groupQueries(keywords, area).entries()) {
+        if (i) await wait(pace().between.map((x) => x / 4));
+        await t.goto(`https://www.facebook.com/search/groups/?q=${encodeURIComponent(q)}`, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+        await wait(pace().load);
+        let w = await tabWall(t);
+        if (w === 'check') w = await showCheck(P('facebook'), t);
+        if (w === 'login' || w === 'check') { state.fbDiscover = { status: w, list: prev }; return; }
+        await humanScroll(t, 2, pace());
+        cards.push(...await evalIn(t, facebookGroupCards).catch(() => []));
+        if (rankGroups(cards, { terms, area, exclude }).length >= GROUPS_PER_TURN) break;
       }
-    }
+      const found = rankGroups(cards, { terms, area, exclude });
+      state.fbDiscover = { status: found.length ? 'found' : 'none', list: [...prev, ...found] };
+      console.log(`Public Facebook groups found about this: ${found.length} new (${cards.length} groups read).`);
+    } finally { await t.close().catch(() => {}); await formTab?.bringToFront().catch(() => {}); }
   }
   // "Find my groups": reads the list of Facebook groups the user belongs to, in a tab that closes again
   async function findGroups() {
@@ -1928,15 +2033,16 @@ async function searchWithForm(opts) {
   console.log(`Platforms you choose that are not logged in get their login page, and you log in yourself. Then the window is minimized and it searches slowly. Waiting up to ${formMinutes} minutes for the form.`);
   let result = null; let skipped = []; let timer; let goal = null; let area = null;
   try {
-    ({ browser, page: formTab } = await openWindow(opts, { quiet: true }));
+    // a new search starts in a new window whose only tab is this form
+    ({ browser, page: formTab } = await openWindow(opts, { quiet: true, fresh: true }));
     browser.on('disconnected', () => { cancelled = true; resolveChoice(null); });
     for (const t of await browser.pages()) if (t !== formTab) await t.close().catch(() => {}); // one tab: the form
     await formTab.goto(form.url, { waitUntil: 'domcontentloaded' }).catch(() => {});
     await setWindow(formTab, 'normal');
-    await refreshLogins(true);
+    await refreshLogins();
     await formTab.bringToFront().catch(() => {});
     state.phase = 'choose';
-    timer = setInterval(() => { if (state.phase === 'choose') refreshLogins(false).catch(() => {}); }, 8000);
+    timer = setInterval(() => { if (state.phase === 'choose') refreshLogins().catch(() => {}); }, 8000);
     const timeout = setTimeout(() => resolveChoice('timeout'), formMinutes * 60000);
     const c = await choiceP;
     clearTimeout(timeout); clearInterval(timer);
@@ -1947,6 +2053,8 @@ async function searchWithForm(opts) {
     }
     if (!c || cancelled) { state.phase = 'cancelled'; state.message = 'Cancelled. Nothing was searched.'; console.log('Cancelled in the form. Nothing was searched.'); await sleep(1500); return; }
     state.pace = c.pace; state.perPlatform = c.perPlatform; state.idleMinutes = c.idleMinutes;
+    clearInterval(ideasTimer);
+    console.log(`Promoting: ${c.profile.description.slice(0, 160)}${c.profile.leads ? ` | Good leads: ${c.profile.leads.slice(0, 120)}` : ''}`);
     console.log(`Chosen: search ${names(c.search)}; keywords: ${c.keywords.join(', ')}; last ${c.days} days; speed ${PACE_NAMES[c.pace] || c.pace}; ${c.leadTarget ? `lead goal ${c.leadTarget} leads within ${c.maxHours} hour${c.maxHours === 1 ? '' : 's'} (rounds of up to ${GOAL_ROUND_POSTS} posts per platform)` : `${c.perPlatform} posts per platform`}, each stops after ${c.idleMinutes} minute${c.idleMinutes === 1 ? '' : 's'} without a new one${c.area ? `; area ${c.area} (${c.areaMode === 'only' ? 'only posts from there' : 'posts from there first'}${c.areaSearch ? ', also searched with the area added' : ''})` : ''}.`);
 
     // what the user asked to change for the future
@@ -1961,6 +2069,7 @@ async function searchWithForm(opts) {
     // these choices are always kept: the next search starts from them
     {
       const file = path.join(DIR, 'config.json'); const cur = readJson(file, {});
+      applyProfile(cur, c.profile); // what they promote: the checks, the drafts and the next form use it
       cur.platforms = [...new Set([...(cur.platforms || PLATFORMS), ...c.search, ...c.web])];
       cur.sources = { ...(cur.sources || {}) };
       cur.sources.browser = [...new Set([...(cur.sources.browser ?? BROWSER_DEFAULT), ...c.search])];
@@ -2073,7 +2182,7 @@ export async function goalRound(run, opts, { browser = null, pace: paceNow = nul
   if (!browser || !isConnected(browser)) ({ browser } = await openWindow(opts, { quiet: true }));
   const pace = paceNow || PACES[s.pace] || PACES.normal;
   const loginMinutes = Number(opts['login-timeout'] || 30);
-  const state = { phase: 'search', business: cfg.business?.name || cfg.name || '', platforms: PLATFORMS.map((p) => ({ id: p, name: SITES[p].name })), review: run.review,
+  const state = { phase: 'search', platforms: PLATFORMS.map((p) => ({ id: p, name: SITES[p].name })), review: run.review,
     goal: { target: g.target, kept: leadCount(run), round, until: new Date((Date.parse(g.startedAt) || Date.now()) + (g.maxHours || 4) * 3600000).toISOString() }, progress: { target: s.perPlatform, idleMinutes: s.idleMinutes, current: null, platforms: {} },
     wall: null, skipped: [], message: '', notice: null, paces: PACES, limits: {} };
   let cancelled = false; const skipReq = new Set();

@@ -153,18 +153,36 @@ export async function findReplyBox({ kind, platform, snippet, replyStart }) {
     }
     return { ok: true, how };
   };
-  const openBy = async (btn, how) => {
+  // fresh: only a box that appears after the click counts (a platform with its own reply box
+  // under each comment); the click is tried twice, as a click right after loading can be missed
+  const openBy = async (btn, how, fresh0 = false) => {
+    if (fresh0) {
+      for (let t = 0; t < 2; t++) {
+        const before = new Set(editables());
+        btn.scrollIntoView({ block: 'center' });
+        btn.click();
+        for (let k = 0; k < 20; k++) {
+          await sleep(250);
+          const fresh = editables().filter((e) => !before.has(e));
+          if (fresh.length) { await sleep(300); return take(pick(fresh), how); }
+        }
+      }
+      return null;
+    }
     const before = new Set(editables());
     btn.scrollIntoView({ block: 'center' });
     btn.click();
+    // a box that appears after the click is the one it opened (TikTok's "Add a reply" under the
+    // comment), even when the page also focuses its main box for a moment; then the focused box
+    let focused = null;
     for (let k = 0; k < 24; k++) {
       await sleep(250);
-      const a = active();
-      if (a && a.matches && a.matches(EDIT) && shown(a)) return take(a, how);
       const fresh = editables().filter((e) => !before.has(e));
-      if (fresh.length) return take(pick(fresh), how);
+      if (fresh.length) { await sleep(300); return take(pick(fresh), how); }
+      const a = active();
+      if (a && a.matches && a.matches(EDIT) && shown(a)) { if (!focused) focused = a; if (k >= 6) return take(a, how); }
     }
-    return null;
+    return focused ? take(focused, how) : null;
   };
   if (kind === 'comment' && snippet) {
     const key = String(snippet).replace(/\s+/g, ' ').trim().slice(0, 50).toLowerCase();
@@ -173,22 +191,31 @@ export async function findReplyBox({ kind, platform, snippet, replyStart }) {
       holder.scrollIntoView({ block: 'center' });
       await sleep(500);
       const REPLY = platform === 'quora' ? /^(comment|add comment|reply)$/i : /^reply$/i;
+      // where a platform marks a comment's Reply link (TikTok's is plain text, not a button)
+      const MARK = { tiktok: '[data-e2e^="comment-reply"]' };
       let box = holder;
       for (let i = 0; i < 12 && box; i++) {
-        const btn = buttons(box, REPLY)[0];
-        if (btn) { const r = await openBy(btn, 'comment'); if (r) return r; break; }
+        const btn = (MARK[platform] && box.querySelector && [...box.querySelectorAll(MARK[platform])].find(shown)) || buttons(box, REPLY)[0];
+        if (btn) { const r = await openBy(btn, 'comment', !!MARK[platform]); if (r) return r; break; }
         box = box.parentElement || (box.getRootNode && box.getRootNode().host) || null;
       }
     }
   }
-  const OPEN = { quora: /^answer$/i, reddit: /join the conversation|add a comment/i, linkedin: /^comment$/i, facebook: /^(leave a )?comment$/i, tiktok: /add comment/i, instagram: /^comment$/i, x: /^reply$/i };
+  // the post's own reply box, where a platform marks it (TikTok's comment box has no label)
+  const OWN = { tiktok: '[data-e2e="comment-input"] [contenteditable="true"]' };
+  // on a Quora answer's own page, its "Add a comment" box is the reply under that answer
+  const where = () => (platform === 'quora' && kind === 'comment' && /\/answer\//.test(location.pathname) ? 'comment' : 'post');
+  const own = OWN[platform] && deep(OWN[platform]).filter(shown)[0];
+  if (own) return take(own, where());
+  // Quora: "Answer · 2" (with the count), or "You have an answer draft. Click here to continue"
+  const OPEN = { quora: /^answer\b|answer draft/i, reddit: /join the conversation|add a comment/i, linkedin: /^comment$/i, facebook: /^(leave a )?comment$/i, tiktok: /add comment/i, instagram: /^comment$/i, x: /^reply$/i };
   let list = editables().filter((e) => platform === 'x' || BOX.test(label(e)));
   if (!list.length) {
     const btn = buttons(document, OPEN[platform] || /^(comment|reply|answer)$/i)[0];
     if (btn) { const r = await openBy(btn, 'post'); if (r) return r; }
     list = editables().filter((e) => !/search/i.test(label(e)));
   }
-  return list.length ? take(pick(list), 'post') : { ok: false };
+  return list.length ? take(pick(list), where()) : { ok: false };
 }
 
 // ------------------------------------------------------------------- the page ----
@@ -256,11 +283,11 @@ function itemHtml(x,kind){var u=link(x.url);
   return '<label class="item" data-row="'+esc(x.id)+'"><input type="checkbox" data-id="'+esc(x.id)+'"><div class="body">'
     +(kind==='post'?(u?'<a class="txt" href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(clip(x.text,400))+'</a>':'<span class="txt">'+esc(clip(x.text,400))+'</span>'):'<span class="txt">'+esc(clip(x.text,800))+'</span>')
     +'<div class="meta">'+esc(meta)+'<span data-badge="'+esc(x.id)+'"></span>'+((x.reasons||[]).length?' · '+esc(x.reasons.join(', ')):'')+'</div></div></label>'}
-function buildResults(){var dp=((S.run.droppedItems||{}).posts||[]).filter(function(x){return x.why!=='area'}).length,g=groups(S.run.posts),h=nav()+'<h1>Search results</h1><p class="sub">'+(S.run.review==='agent'?'What the search found, before your AI agent&#39;s check: ':'What the search found: ')+esc((S.run.lines||[]).join(' · '))+'</p>'+(dp?'<p class="sub">'+S.run.posts.length+' posts shown. Your AI agent dropped '+dp+' that were not really about your business (off-topic, too far away, or ads by sellers and other fitters).</p>':'')+(S.run.goalText?'<p class="sub goal">'+esc(S.run.goalText)+(S.run.goalShort?' <button data-a="search-again">Search again</button> <span class="note">another round, with a new '+S.run.goalShort+'-hour limit from now</span>':'')+'</p>':'')+'<p class="sub">Tick the posts you want to answer, then choose below how the replies get written. You check and post every reply yourself.</p>';
+function buildResults(){var dp=((S.run.droppedItems||{}).posts||[]).filter(function(x){return x.why!=='area'}).length,g=groups(S.run.posts),h=nav()+'<h1>Search results</h1><p class="sub">'+(S.run.review==='agent'?'What the search found, before your AI agent&#39;s check: ':'What the search found: ')+esc((S.run.lines||[]).join(' · '))+'</p>'+(dp?'<p class="sub">'+S.run.posts.length+' posts shown. Your AI agent dropped '+dp+' that were not real leads for what you promote (off-topic, too far away, or ads and posts by other sellers).</p>':'')+(S.run.goalText?'<p class="sub goal">'+esc(S.run.goalText)+(S.run.goalShort?' <button data-a="search-again">Search again</button> <span class="note">another round, with a new '+S.run.goalShort+'-hour limit from now</span>':'')+'</p>':'')+'<p class="sub">Tick the posts you want to answer, then choose below how the replies get written. You check and post every reply yourself.</p>';
   Object.keys(g).forEach(function(p){h+='<div class="sec"><h2>'+esc(LABELS[p]||p)+' <span class="note">'+g[p].length+' post'+(g[p].length===1?'':'s')+'</span></h2><label class="all"><input type="checkbox" data-all="'+esc(g[p].map(function(x){return x.id}).join(','))+'"> Select all on '+esc(LABELS[p]||p)+'</label></div>'+g[p].map(function(x){return itemHtml(x,'post')}).join('')});
   if(!S.run.posts.length)h+='<p class="empty">No posts left in this search.</p>';
   var di=(S.run.droppedItems||{}).posts||[];
-  if(di.length){var dg=groups(di);var na=di.filter(function(x){return x.why==='area'}).length;h+='<details class="dropped"><summary>Left out: '+di.length+' post'+(di.length===1?'':'s')+' ('+Object.keys(dg).map(function(p){return esc(LABELS[p]||p)+' '+dg[p].length}).join(', ')+')</summary><p class="sub">'+(di.length-na?(di.length-na)+' dropped by your AI agent as not really about your business: off-topic, too far away, or ads by sellers and other fitters. ':'')+(na?na+' not naming '+esc((S.run.area||{}).place||'your area')+'. ':'')+'Restore brings one back.</p>'
+  if(di.length){var dg=groups(di);var na=di.filter(function(x){return x.why==='area'}).length;h+='<details class="dropped"><summary>Left out: '+di.length+' post'+(di.length===1?'':'s')+' ('+Object.keys(dg).map(function(p){return esc(LABELS[p]||p)+' '+dg[p].length}).join(', ')+')</summary><p class="sub">'+(di.length-na?(di.length-na)+' dropped by your AI agent as not real leads for what you promote: off-topic, too far away, or ads and posts by other sellers. ':'')+(na?na+' not naming '+esc((S.run.area||{}).place||'your area')+'. ':'')+'Restore brings one back.</p>'
     +Object.keys(dg).map(function(p){return '<h2>'+esc(LABELS[p]||p)+' <span class="note">'+dg[p].length+' dropped</span></h2>'+dg[p].map(dropHtml).join('')}).join('')+'</details>'}
   app.innerHTML=h}
 function dropHtml(x){var t=esc(String(x.text||'(no text)').replace(/\s+/g,' ').slice(0,220));

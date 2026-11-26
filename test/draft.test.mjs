@@ -75,8 +75,8 @@ test('run: drafts candidates via the LLM endpoint and saves them', async () => {
     const chats = llm.calls.filter((c) => c.url === '/v1/chat/completions');
     assert.equal(chats.length, 4);
     assert.equal(chats[0].auth, undefined, 'no API key is ever sent');
-    assert.match(chats[0].body.messages[0].content, /Offers: botox; lip filler; microneedling/);
-    assert.match(chats[0].body.messages[0].content, /Ideal lead: people considering cosmetic injections/);
+    assert.match(chats[0].body.messages[0].content, /Products or services: botox; lip filler; microneedling/);
+    assert.match(chats[0].body.messages[0].content, /Good leads: people considering cosmetic injections/);
     assert.equal(chats[0].body.messages[0].role, 'system');
     assert.match(chats[0].body.messages[1].content, /Angle: Direct and practical/);
     assert.match(chats[1].body.messages[1].content, /Angle: Warm and reassuring/);
@@ -136,8 +136,8 @@ test('suggest: asks the model about the configured niche and saves keywords', as
     const r = await run('draft.js', ['suggest', '--save', '--base-url', llm.url], { cwd: ws.dir });
     assert.equal(r.status, 0, r.stderr + r.stdout);
     const prompt = llm.calls.find((c) => c.url === '/v1/chat/completions').body.messages[0].content;
-    assert.match(prompt, /Offers: bookkeeping for freelancers/);
-    assert.match(prompt, /Ideal lead: new freelancers/);
+    assert.match(prompt, /Products or services: bookkeeping for freelancers/);
+    assert.match(prompt, /Good leads: new freelancers/);
     const cfg = JSON.parse(fs.readFileSync(path.join(ws.lf, 'config.json'), 'utf8'));
     assert.deepEqual(cfg.keywords, ['freelance taxes', 'expense tracking app']);
     const sug = JSON.parse(fs.readFileSync(path.join(ws.lf, 'suggestions.json'), 'utf8'));
