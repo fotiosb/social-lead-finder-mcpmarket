@@ -59,7 +59,7 @@ they read and write `./leadfinder/` there. Only `collect-browser.js` needs a pac
 | `rank.js` | none | `ingest` all saved results into one ranked queue |
 | `draft.js` | local Llama only (optional) | `brief`/`save` for your drafts; `suggest`/`run` with Llama (the reply desk uses it too) |
 | `local-agent.js` | local Llama only (optional) | with `--agent llama`, the local model does the AI agent's checks and keyword steps (not run directly) |
-| `llama-setup.js` | GitHub (Ollama's releases) and Ollama on this computer, only after the user agrees | downloads, checks, installs and starts Ollama and the Llama model: `status`, `install --yes` |
+| `llama-setup.js` | GitHub (Ollama's releases) and Ollama on this computer, only after the user agrees | downloads, checks, installs and starts Ollama and the Llama model: `status`, `install --yes`, `chat` (the user talks to the model in a terminal), `stop` |
 | `llama-coach.js` | none (Ollama on this computer for `eval`) | better questions for the local Llama: field brief, the user's own similar decisions as examples, posted replies as voice examples: `status`, `eval --file` |
 | `agentio.js` | none | reads the JSON files and answers an AI agent writes (not run directly) |
 | `review.js` | 127.0.0.1 only | review page (`--serve` saves marks live), `list`, `set` statuses |
@@ -510,7 +510,12 @@ The reply desk offers this itself (step 7a). By hand, or for `--drafting llama`:
 OpenAI-compatible local server works; the default is Ollama at `http://localhost:11434/v1` with
 `llama3.1:8b`.
 
-1. Install Ollama from https://ollama.com (free).
+The simplest: `node scripts/llama-setup.js install --yes` (after the user agreed to the download):
+no window, no tray app, nothing that starts with the computer, and the server runs only while the
+tool needs it. The user can talk to the model in a terminal with `node scripts/llama-setup.js chat`
+(`--model <name>` for another downloaded model; `/bye` ends). By hand instead:
+1. Install Ollama from https://ollama.com (free; its installer adds a tray app that starts with
+   Windows: the user's choice).
 2. Run `ollama pull llama3.1:8b` (about a 5 GB download, once).
 3. Keep Ollama running, then run `node scripts/draft.js check`.
 
@@ -523,7 +528,9 @@ OpenAI-compatible local server works; the default is Ollama at `http://localhost
 There is no free marketing fine-tune of Llama 3.1 8B worth using. The best-known general
 fine-tune, `ajindal/llama3.1-storm:8b`, judged leads worse than the stock model with this
 skill's questions (74% against 82% right on 76 labelled posts from three businesses), so the
-stock model stays the default. To compare models on the user's own posts, without any other AI:
+stock model stays the default. `qwen3:8b` (another free 8B model, with its "thinking" turned off,
+which the tool does for any such model) tied with it (82%, the same mistakes) and was about 15%
+slower; its drafts were as good. To compare models on the user's own posts, without any other AI:
 `node scripts/llama-coach.js eval --file labeled.json --models llama3.1:8b,<other> [--verbose]`
 (the file: `[{"name", "profile": {"business": {...}, "offerings": [...], "leadProfile"}, "items":
 [{"text", "platform", "lead": true|false}]}]`), then set `llm.model` to the winner.
@@ -541,17 +548,21 @@ model on their own computer the AI agent's questions itself and acts on the answ
 process, so nobody has to watch the output.
 
 **The user chooses it in the form** ("Your AI": *A free Llama AI on this computer*). The first
-time, a popup says it is a one-time download of about 7 GB (Ollama about 2 GB, the model about
+time, a popup says it is a one-time download of about 7 GB (Ollama about 1.7 GB, the model about
 4.9 GB; 20 to 60 minutes on a typical connection) and that the tool does the rest. After they
 press *Download and set up*, `llama-setup.js` does everything while the form stays open (the form
 waits as long as the setup runs):
 1. downloads Ollama from its official GitHub releases (an interrupted download resumes) and checks
    it against the release's SHA-256 list; a damaged download is never run,
-2. installs it for this user only, no admin rights (Windows: the official installer, silently;
-   macOS: Ollama.app in ~/Applications; Linux: the official archive in ~/.local/share, which
-   needs `zstd`; on Windows the installer also opens Ollama's own welcome window, which the user
-   may close: Ollama keeps running in the tray),
-3. starts it (http://localhost:11434, this computer only),
+2. installs it for this user only, no admin rights, in the tool's own folder, without any window
+   (Windows: Ollama's standalone zip in `%LOCALAPPDATA%\social-lead-finder\ollama`, not its
+   installer: no tray app, no start with Windows, no PATH change; macOS: Ollama.app in
+   ~/Applications, never opened; Linux: the official archive in ~/.local/share, which needs
+   `zstd`),
+3. starts only Ollama's server, hidden (http://localhost:11434, this computer only); the tool
+   stops it again when the setup, the search or the reply desk that started it ends (a server
+   left by a run that was killed is stopped by the next run; `llama-setup.js stop` stops it now).
+   A server the user started themselves is never stopped,
 4. downloads `llama3.1:8b` through Ollama,
 5. tests one answer, and (from the form) saves Llama as the user's AI (`agent: "llama"` in config.json).
 Each step is skipped when already done; an installed Ollama that is not running is started

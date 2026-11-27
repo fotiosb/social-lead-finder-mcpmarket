@@ -256,11 +256,15 @@ Answer with JSON only:
  */
 export async function evalSets(sets, { models, plain = false, rag = false, verbose = false, log = console.log, deps = {} } = {}) {
   const { loadSettings, chat } = deps.draft || await import('./draft.js');
-  const { llamaReview } = deps.agent || await import('./local-agent.js');
+  const { llamaReview, llamaReady } = deps.agent || await import('./local-agent.js');
   const { reviewContext } = deps.profile || await import('./profile.js');
   const results = [];
   for (const model of models) {
     const s = loadSettings({ model });
+    // the server is started when needed; a model that can't be reached gets no score (all kept)
+    const st = llamaReady ? await llamaReady(s) : { ok: true };
+    if (!st.ok) { log?.(`${model}: not scored: ${st.reason || 'Llama cannot be reached'}`); results.push({ model, error: st.reason || 'unreachable' }); continue; }
+    let unanswered = 0;
     let right = 0; let total = 0; let leads = 0; let leadsKept = 0; let nots = 0; let notsDropped = 0;
     const t0 = Date.now();
     for (const set of sets) {
@@ -270,6 +274,7 @@ export async function evalSets(sets, { models, plain = false, rag = false, verbo
       const r = await llamaReview(s, { context: reviewContext({ ...set.profile }), posts }, { ask: chat, log: null, plain, memory, briefCache: false, details });
       if (verbose && details._brief) log?.(`    field brief: ${details._brief.field}; ${(details._brief.related || []).join(', ')}`);
       const dropped = new Set(r.drop);
+      unanswered += r.unclear || 0;
       let ok = 0;
       for (const p of posts) {
         const kept = !dropped.has(p.id);
@@ -280,9 +285,9 @@ export async function evalSets(sets, { models, plain = false, rag = false, verbo
       right += ok; total += posts.length;
       log?.(`  ${model}${plain ? ' (plain)' : ''}${rag ? ' (rag)' : ''} ${set.name}: ${ok}/${posts.length} right`);
     }
-    const row = { model, plain, rag, right, total, accuracy: right / (total || 1), leadsKept: leadsKept / (leads || 1), notLeadsDropped: notsDropped / (nots || 1), seconds: Math.round((Date.now() - t0) / 1000) };
+    const row = { model, plain, rag, right, total, unanswered, accuracy: right / (total || 1), leadsKept: leadsKept / (leads || 1), notLeadsDropped: notsDropped / (nots || 1), seconds: Math.round((Date.now() - t0) / 1000) };
     results.push(row);
-    log?.(`${model}${plain ? ' (plain)' : ''}${rag ? ' (rag)' : ''}: ${right}/${total} right (${Math.round(row.accuracy * 100)}%); leads kept ${Math.round(row.leadsKept * 100)}%; non-leads dropped ${Math.round(row.notLeadsDropped * 100)}%; ${row.seconds} s`);
+    log?.(`${model}${plain ? ' (plain)' : ''}${rag ? ' (rag)' : ''}: ${right}/${total} right (${Math.round(row.accuracy * 100)}%); leads kept ${Math.round(row.leadsKept * 100)}%; non-leads dropped ${Math.round(row.notLeadsDropped * 100)}%; ${row.seconds} s${unanswered ? `; ${unanswered} with no clear answer (kept)` : ''}`);
   }
   return results;
 }

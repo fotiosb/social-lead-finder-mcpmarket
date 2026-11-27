@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { plan, sumFor, findOllama, modelOnDisk, download, setupStatus, setupLlama, startInstalled, REPO } from '../skill/social-lead-finder/scripts/llama-setup.js';
+import { plan, sumFor, findOllama, modelOnDisk, download, setupStatus, setupLlama, startInstalled, REPO, sys, adoptServer, stopServer } from '../skill/social-lead-finder/scripts/llama-setup.js';
 import { llamaReady } from '../skill/social-lead-finder/scripts/local-agent.js';
 import { check, pullModel } from '../skill/social-lead-finder/scripts/draft.js';
 
@@ -21,8 +21,8 @@ function server({ sum = HASH } = {}) {
   const srv = http.createServer((req, res) => {
     hits.push(`${req.method} ${req.url} ${req.headers.range || ''}`.trim());
     if (req.url === '/latest') { res.writeHead(302, { location: '/tag/v9.9.9' }); return res.end(); }
-    if (req.url === '/download/v9.9.9/sha256sum.txt') { res.writeHead(200); return res.end(`${sum}  ./OllamaSetup.exe\n${'0'.repeat(64)}  ./Ollama-darwin.zip\n`); }
-    if (req.url === '/download/v9.9.9/OllamaSetup.exe') {
+    if (req.url === '/download/v9.9.9/sha256sum.txt') { res.writeHead(200); return res.end(`${sum}  ./ollama-windows-amd64.zip\n${'0'.repeat(64)}  ./Ollama-darwin.zip\n`); }
+    if (req.url === '/download/v9.9.9/ollama-windows-amd64.zip') {
       const m = /bytes=(\d+)-/.exec(req.headers.range || '');
       if (m) { const from = Number(m[1]); res.writeHead(206, { 'content-length': DATA.length - from }); return res.end(DATA.subarray(from)); }
       res.writeHead(200, { 'content-length': DATA.length }); return res.end(DATA);
@@ -33,13 +33,14 @@ function server({ sum = HASH } = {}) {
 }
 
 test('what is downloaded for each computer', () => {
-  assert.equal(plan('win32', 'x64').asset, 'OllamaSetup.exe');
+  assert.equal(plan('win32', 'x64').asset, 'ollama-windows-amd64.zip');
+  assert.equal(plan('win32', 'arm64').asset, 'ollama-windows-arm64.zip');
   assert.equal(plan('darwin', 'arm64').asset, 'Ollama-darwin.zip');
   assert.equal(plan('linux', 'x64').asset, 'ollama-linux-amd64.tar.zst');
   assert.equal(plan('linux', 'arm64').asset, 'ollama-linux-arm64.tar.zst');
   assert.equal(plan('freebsd', 'x64'), null);
-  assert.equal(sumFor(`${HASH}  ./OllamaSetup.exe\n`, 'OllamaSetup.exe'), HASH);
-  assert.equal(sumFor(`${HASH}  ./OllamaSetup.exe.sig\n`, 'OllamaSetup.exe'), null);
+  assert.equal(sumFor(`${HASH}  ./ollama-windows-amd64.zip\n`, 'ollama-windows-amd64.zip'), HASH);
+  assert.equal(sumFor(`${HASH}  ./ollama-windows-amd64.zip.sig\n`, 'ollama-windows-amd64.zip'), null);
 });
 
 test('finds an installed Ollama and a downloaded model', () => {
@@ -58,10 +59,10 @@ test('finds an installed Ollama and a downloaded model', () => {
 test('a download that stopped goes on from where it stopped', async () => {
   const { srv, hits, base } = await server();
   try {
-    const d = tmp(); const file = path.join(d, 'OllamaSetup.exe');
+    const d = tmp(); const file = path.join(d, 'ollama-windows-amd64.zip');
     fs.writeFileSync(`${file}.part`, DATA.subarray(0, 120000));
     const seen = [];
-    await download(`${base}/download/v9.9.9/OllamaSetup.exe`, file, { onProgress: (p) => seen.push(p) });
+    await download(`${base}/download/v9.9.9/ollama-windows-amd64.zip`, file, { onProgress: (p) => seen.push(p) });
     assert.ok(hits.some((h) => h.endsWith('bytes=120000-')));
     assert.deepEqual(fs.readFileSync(file), DATA);
     assert.equal(fs.existsSync(`${file}.part`), false);
@@ -80,7 +81,7 @@ function fakeComputer(base, { free = 100 } = {}) {
   const deps = {
     platform: 'win32', arch: 'x64', env, home, tmp: home, fetchImpl, free: () => free, sleep: async () => {},
     check: async () => (up ? { ok: pulled, reason: pulled ? null : 'model "llama3.1:8b" is not downloaded yet' } : { ok: false, reason: 'cannot reach http://localhost:11434/v1 (ECONNREFUSED)' }),
-    run: async (cmd, args) => { calls.push(`run ${path.basename(cmd)} ${args.join(' ')}`); const exe = path.join(home, 'Programs', 'Ollama', 'ollama.exe'); fs.mkdirSync(path.dirname(exe), { recursive: true }); fs.writeFileSync(exe, ''); },
+    run: async (cmd, args) => { calls.push(`run ${path.basename(cmd)} ${args.map((a) => path.basename(a)).join(' ')}`); const exe = path.join(args[args.indexOf('-C') + 1], 'ollama.exe'); fs.mkdirSync(path.dirname(exe), { recursive: true }); fs.writeFileSync(exe, ''); },
     start: (exe) => { calls.push(`start ${path.basename(exe)}`); up = true; },
     pull: async (s, onProgress) => { calls.push('pull'); onProgress({ status: 'pulling abc123', pct: 50 }); pulled = true; },
     chat: async () => { calls.push('chat'); return 'ready'; },
@@ -96,8 +97,11 @@ test('sets up Llama on a computer without Ollama, step by step', async () => {
     const ok = await setupLlama(S, { job, deps, log: (l) => lines.push(l) });
     assert.equal(ok, true, job.error);
     assert.equal(job.status, 'done');
-    assert.deepEqual(calls, ['run OllamaSetup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-', 'start ollama.exe', 'pull', 'chat']);
-    assert.equal(fs.existsSync(path.join(home, 'social-lead-finder-ollama', 'v9.9.9')), false, 'the installer is removed afterwards');
+    assert.deepEqual(calls, ['run tar.exe -xf ollama-windows-amd64.zip -C ollama.new', 'start ollama.exe', 'pull', 'chat']);
+    assert.equal(fs.existsSync(path.join(home, 'social-lead-finder-ollama', 'v9.9.9')), false, 'the download is removed afterwards');
+    // its own folder: no installer, so no tray app, no start with Windows, no PATH change
+    assert.ok(fs.existsSync(path.join(home, 'social-lead-finder', 'ollama', 'ollama.exe')));
+    assert.equal(fs.existsSync(path.join(home, 'social-lead-finder', 'ollama.new')), false);
     assert.ok(lines.some((l) => /^LLAMA SETUP: Downloading Ollama/.test(l)));
     assert.ok(lines.at(-1).startsWith('LLAMA SETUP DONE'));
     // a second time: everything is there, only the test answer
@@ -107,7 +111,7 @@ test('sets up Llama on a computer without Ollama, step by step', async () => {
   } finally { srv.close(); }
 });
 
-test('an installer that is busy for a moment (an antivirus scanning it) is tried again', async () => {
+test('a download that is busy for a moment (an antivirus scanning it) is tried again', async () => {
   const { srv, base } = await server();
   try {
     const { deps, calls } = fakeComputer(base);
@@ -119,11 +123,12 @@ test('an installer that is busy for a moment (an antivirus scanning it) is tried
     assert.equal(calls.filter((c) => c.startsWith('run ')).length, 1);
     // a real failure is not retried
     const f = fakeComputer(base); f.deps.busyWaitMs = 1; let tries = 0;
-    f.deps.run = async () => { tries++; throw new Error('OllamaSetup.exe ended with code 5.'); };
+    f.deps.run = async () => { tries++; throw new Error('tar.exe ended with code 5.'); };
     const job2 = {};
     assert.equal(await setupLlama(S, { job: job2, deps: f.deps, log: null }), false);
     assert.equal(tries, 1);
-    assert.match(job2.error, /installer did not finish \(OllamaSetup.exe ended with code 5\.\)/);
+    assert.match(job2.error, /could not be unpacked \(tar.exe ended with code 5\.\)/);
+    assert.equal(fs.existsSync(path.join(f.home, 'social-lead-finder', 'ollama.new')), false, 'a half-unpacked folder is removed');
   } finally { srv.close(); }
 });
 
@@ -135,7 +140,7 @@ test('a damaged download is not installed', async () => {
     assert.equal(await setupLlama(S, { job, deps, log: null }), false);
     assert.match(job.error, /damaged/);
     assert.equal(calls.length, 0);
-    assert.equal(fs.existsSync(path.join(home, 'social-lead-finder-ollama', 'v9.9.9', 'OllamaSetup.exe')), false);
+    assert.equal(fs.existsSync(path.join(home, 'social-lead-finder-ollama', 'v9.9.9', 'ollama-windows-amd64.zip')), false);
   } finally { srv.close(); }
 });
 
@@ -155,7 +160,7 @@ test('where Llama stands, for the form', async () => {
   const down = async () => ({ ok: false, reason: 'cannot reach http://localhost:11434/v1 (ECONNREFUSED)' });
   const base = { platform: 'win32', arch: 'x64', env, home, free: () => 50, totalmem: () => 16e9 };
   let st = await setupStatus(S, { ...base, check: down });
-  assert.equal(st.status, 'not-installed'); assert.equal(st.downloadGb, 6.9); assert.equal(st.ramGb, 16);
+  assert.equal(st.status, 'not-installed'); assert.equal(st.downloadGb, 6.6); assert.equal(st.ramGb, 16);
   const exe = path.join(home, 'Programs', 'Ollama', 'ollama.exe'); fs.mkdirSync(path.dirname(exe), { recursive: true }); fs.writeFileSync(exe, '');
   st = await setupStatus(S, { ...base, check: down });
   assert.equal(st.status, 'not-running'); assert.equal(st.downloadGb, 4.9);
@@ -196,13 +201,13 @@ test('a cancelled form stops the setup; the download goes on from there next tim
   try {
     const { deps, calls, home } = fakeComputer(base);
     const stop = new AbortController();
-    const slow = (url, o) => (url.includes('OllamaSetup.exe') ? (stop.abort(), Promise.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))) : deps.fetchImpl(url, o));
+    const slow = (url, o) => (url.includes('ollama-windows-amd64.zip') ? (stop.abort(), Promise.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))) : deps.fetchImpl(url, o));
     const job = {}; const lines = [];
     assert.equal(await setupLlama(S, { job, deps: { ...deps, fetchImpl: slow }, signal: stop.signal, log: (l) => lines.push(l) }), false);
     assert.match(job.error, /stopped/);
     assert.ok(lines.at(-1).startsWith('LLAMA SETUP STOPPED'));
     assert.equal(calls.length, 0, 'nothing installed');
-    assert.equal(fs.existsSync(path.join(home, 'social-lead-finder-ollama', 'v9.9.9', 'OllamaSetup.exe')), false);
+    assert.equal(fs.existsSync(path.join(home, 'social-lead-finder-ollama', 'v9.9.9', 'ollama-windows-amd64.zip')), false);
   } finally { srv.close(); }
 });
 
@@ -211,7 +216,7 @@ test('a part left from an older Ollama version is not continued; the old folder 
   try {
     const { deps, home } = fakeComputer(base);
     const old = path.join(home, 'social-lead-finder-ollama', 'v1.0.0');
-    fs.mkdirSync(old, { recursive: true }); fs.writeFileSync(path.join(old, 'OllamaSetup.exe.part'), 'old bytes');
+    fs.mkdirSync(old, { recursive: true }); fs.writeFileSync(path.join(old, 'ollama-windows-amd64.zip.part'), 'old bytes');
     assert.equal(await setupLlama(S, { job: {}, deps, log: null }), true);
     assert.equal(fs.existsSync(old), false);
     assert.ok(!hits.some((h) => h.includes('bytes=')), 'downloaded from the start');
@@ -269,4 +274,43 @@ test('too little space for the model: it is not downloaded', async () => {
     const ok = await setupLlama(S, { job, log: null, deps: { ...deps, check: async () => ({ ok: false, reason: 'model missing' }), free: () => 2 } });
     assert.equal(ok, false); assert.match(job.error, /free disk space/); assert.ok(!calls.includes('pull'));
   } finally { srv.close(); }
+});
+
+test('the server: one the tool started is stopped when it is done; one the user started is left alone', async () => {
+  const real = { ...sys };
+  const note = path.join(tmp(), 'server.json');
+  const killed = [];
+  const running = new Set([111, 222, 333]);
+  Object.assign(sys, { alive: (pid) => running.has(pid), isOllama: async (pid) => pid !== 333, killTree: (pid) => { killed.push(pid); running.delete(pid); } });
+  try {
+    // no note: a server the user started (Ollama's own app, their own `ollama serve`)
+    assert.equal(await adoptServer({ note }), false);
+    assert.equal(stopServer(), false);
+    // left by a run of the tool that is still going (the reply desk): not taken over
+    fs.writeFileSync(note, JSON.stringify({ pid: 111, owner: 222 }));
+    assert.equal(await adoptServer({ note }), false);
+    // that run was killed before it could stop it: this run takes it over and stops it at its end
+    running.delete(222);
+    assert.equal(await adoptServer({ note }), true);
+    assert.equal(stopServer(), true);
+    assert.deepEqual(killed, [111]);
+    assert.equal(fs.existsSync(note), false);
+    // `stop` (force): even while its run is going
+    running.add(111); running.add(222);
+    fs.writeFileSync(note, JSON.stringify({ pid: 111, owner: 222 }));
+    assert.equal((await adoptServer({ note, force: true })) && stopServer(), true);
+    assert.deepEqual(killed, [111, 111]);
+    // a process number now used by another program is never stopped
+    fs.writeFileSync(note, JSON.stringify({ pid: 333, owner: 999 }));
+    assert.equal(await adoptServer({ note, force: true }), false);
+    assert.deepEqual(killed, [111, 111]);
+    assert.equal(fs.existsSync(note), false);
+  } finally { Object.assign(sys, real); }
+});
+
+test('the Windows install leaves nothing behind that runs by itself', () => {
+  const src = fs.readFileSync(new URL('../skill/social-lead-finder/scripts/llama-setup.js', import.meta.url), 'utf8');
+  assert.ok(!/OllamaSetup\.exe['"]/.test(src.replace(/\/\/.*$/gm, '')), 'not the installer (tray app, start with Windows)');
+  assert.ok(!/ollama app/i.test(src.replace(/\/\/.*$/gm, '')), 'never the tray app');
+  assert.match(src, /OLLAMA_HOST: '127\.0\.0\.1:11434'/, 'the server is on this computer only');
 });

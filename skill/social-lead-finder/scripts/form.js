@@ -415,7 +415,7 @@ function renderDlg(force) {
         + '<p>This is a one-time download of about <b>' + gbText(l.downloadGb || 4.9) + '</b>' + (big ? ': Ollama, the free program that runs Llama on your computer (about ' + gbText(l.ollamaGb) + '), and the Llama 3.1 model (about 4.9 GB)' : ': the Llama 3.1 model (Ollama is on this computer already)')
         + '. On a typical home connection it takes <b>' + (big ? '20 to 60 minutes' : '10 to 40 minutes') + '</b>, longer on a slow one.</p>'
         + '<p>You do not need to do anything. This tool ' + (big ? 'downloads Ollama from its official site, checks the download, installs it (just for you, no admin rights needed), starts it, ' : 'starts Ollama, ') + 'downloads the model and tests it. Leave this window open; you can keep working meanwhile.</p>'
-        + (big ? '<p class="muted">Ollama may open its own small welcome window when it is installed. You can close it; Ollama keeps running in the background (its icon is near the clock).</p>' : '')
+        + (big ? '<p class="muted">Nothing opens and nothing starts with your computer: Llama runs only while this tool needs it.</p>' : '')
         + '<p>When it is done, this page tells you, and you go on with your search with Llama as your AI.</p>'
         + (l.ramGb && l.ramGb < 7.5 ? '<p class="warn">This computer has ' + l.ramGb + ' GB of memory. Llama 3.1 8B needs about 8 GB, so it may be very slow here.</p>' : '')
         + (low ? '<p class="err">It needs about ' + l.needGb + ' GB of free disk space; this computer has ' + l.freeGb + ' GB free. Free some space first.</p>' : '')

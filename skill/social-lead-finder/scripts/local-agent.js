@@ -10,7 +10,7 @@
 // it on the pages). The model runs on this computer or the local network only (draft.js localOnly).
 import { loadSettings, chat, check } from './draft.js';
 import { parseAgentJson } from './agentio.js';
-import { startInstalled } from './llama-setup.js';
+import { startInstalled, adoptServer } from './llama-setup.js';
 import { loadMemory, similarDecisions, coachedReviewPrompt, secondLookPrompt, readCoached, readSecondLook, isQuestion, fieldBrief } from './llama-coach.js';
 
 /** Items per question: small models judge a few at a time far better than a long list. */
@@ -28,9 +28,9 @@ export const SYSTEM = 'You help a business owner find people online who could be
 /** The Llama settings (draft.js: llm.baseUrl, llm.model; Ollama on this computer by default). */
 export const llamaSettings = (opts = {}) => loadSettings(opts);
 /** {ok, reason} for the model at llm.baseUrl; an installed Ollama that is not running is started first. */
-export async function llamaReady(s, { start = startInstalled } = {}) {
+export async function llamaReady(s, { start = startInstalled, adopt = adoptServer } = {}) {
   const st = await check(s);
-  if (st.ok || !/cannot reach/.test(st.reason || '')) return st;
+  if (st.ok || !/cannot reach/.test(st.reason || '')) { await adopt(); return st; } // left by an ended run: stopped when this one ends
   return (await start(s)) ? check(s) : st;
 }
 

@@ -66,7 +66,7 @@ import { remember, rememberReply } from './llama-coach.js';
 import { startDesk, deskItems, loadDesk, saveDesk, deskItem, mergeDrafts, findReplyBox, isDeskUrl, deskView, draftsNeededFile, ONE_LINE } from './desk.js';
 import { loadSettings, llamaStatus, draftWithLlama, systemPrompt, cleanReply, flagReply, ANGLES, PLATFORM_NOTES } from './draft.js';
 import { llamaReady, llamaReview, llamaKeywordStep, llamaIdeas } from './local-agent.js';
-import { setupStatus as llamaSetupStatus, setupLlama, startInstalled } from './llama-setup.js';
+import { setupStatus as llamaSetupStatus, setupLlama, startInstalled, adoptServer } from './llama-setup.js';
 import { profileOf, checkProfile, applyProfile, reviewContext, quickIdeas, ideasBrief, readIdeas, subjectPhrases, localWords, IDEAS_FILE, IDEAS_BRIEF, LIMITS as PROFILE_LIMITS } from './profile.js';
 import { facebookGroupCards, facebookGroupPage, rankGroups, groupQueries, groupIdeasBrief, readGroupIdeas, GROUP_IDEAS_FILE, GROUP_IDEAS_BRIEF, GROUPS_PER_TURN, MIN_MEMBERS } from './groups.js';
 
@@ -2080,6 +2080,7 @@ export function saveLastSearch(last, { groups = null, keep = [], file = path.joi
 /** The desk's Llama line: an installed Ollama that is not running is started first (no download). */
 async function deskLlama(s, start = true) {
   const st = await llamaStatus(s);
+  if (st.status === 'ready' || st.status === 'no-model') await adoptServer(); // left by an ended run: stopped with this desk
   return start && st.status === 'not-running' && (await startInstalled(s)) ? llamaStatus(s) : st;
 }
 

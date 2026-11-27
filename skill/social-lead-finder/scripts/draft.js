@@ -225,17 +225,29 @@ const noJsonMode = new Set(); // servers that refused JSON mode once: asked with
 export async function chat(s, messages, { temperature = 0.7, maxTokens = 600, json = false } = {}) {
   localOnly(s.llm.baseUrl);
   const useJson = json && !noJsonMode.has(s.llm.baseUrl);
+  // a "thinking" model (Qwen3, DeepSeek-R1...) would first write a long hidden reasoning, very
+  // slow on a CPU: ask for none (Ollama: reasoning_effort "none"); a server that refuses it is
+  // asked again without it, and remembered
+  const key = `${s.llm.baseUrl}|${s.llm.model}`;
+  const noThink = !thinkOptionRefused.has(key);
   const res = await fetch(`${s.llm.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model: s.llm.model, messages, temperature, max_tokens: maxTokens, stream: false, ...(useJson ? { response_format: { type: 'json_object' } } : {}) }),
+    body: JSON.stringify({ model: s.llm.model, messages, temperature, max_tokens: maxTokens, stream: false, ...(useJson ? { response_format: { type: 'json_object' } } : {}), ...(noThink ? { reasoning_effort: 'none' } : {}) }),
     signal: AbortSignal.timeout(s.llm.timeoutSec * 1000),
   });
-  if (!res.ok && useJson && res.status >= 400 && res.status < 500) { noJsonMode.add(s.llm.baseUrl); return chat(s, messages, { temperature, maxTokens }); }
+  if (!res.ok && res.status >= 400 && res.status < 500 && (noThink || useJson)) {
+    // which option it refused: its error names it; otherwise JSON mode first
+    const why = await res.text().catch(() => '');
+    if (noThink && (/reason|think/i.test(why) || !useJson)) { thinkOptionRefused.add(key); return chat(s, messages, { temperature, maxTokens, json }); }
+    noJsonMode.add(s.llm.baseUrl);
+    return chat(s, messages, { temperature, maxTokens });
+  }
   if (!res.ok) throw new Error(`LLM server returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const data = await res.json();
-  return data.choices?.[0]?.message?.content ?? '';
+  return String(data.choices?.[0]?.message?.content ?? '').replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
 }
+const thinkOptionRefused = new Set();
 
 export async function check(s) {
   try { localOnly(s.llm.baseUrl); } catch (e) { return { ok: false, ids: [], reason: e.message }; }
