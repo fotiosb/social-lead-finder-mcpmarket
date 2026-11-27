@@ -85,7 +85,10 @@ footer .sum{flex:1;font-size:13px;color:var(--muted)}.bar{height:8px;background:
 a{color:var(--accent)}[hidden]{display:none!important}
 @media (max-width:560px){.row{grid-template-columns:1fr}footer .in{flex-wrap:wrap}}
 #notice{position:sticky;top:0;z-index:5;margin:0 0 10px}
-</style></head><body><div id="notice" class="warn" role="alert" hidden></div><main id="app"><p class="muted">Loading…</p></main><footer id="foot" hidden><div class="in"><div class="sum" id="sum"></div><span id="fbtns"></span></div></footer>
+label.pick{display:flex;gap:8px;align-items:flex-start;padding:6px 0}label.pick input{margin-top:5px;flex:none}
+dialog#llamadlg{max-width:540px;width:calc(100% - 32px);border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);padding:20px 22px}dialog#llamadlg::backdrop{background:rgba(0,0,0,.45)}
+dialog#llamadlg h2{font-size:18px;margin:0 0 12px}.dlgbtns{display:flex;gap:10px;justify-content:flex-end;margin-top:16px}
+</style></head><body><div id="notice" class="warn" role="alert" hidden></div><dialog id="llamadlg" aria-labelledby="dlgh"><div id="dlgbody"></div></dialog><main id="app"><p class="muted">Loading…</p></main><footer id="foot" hidden><div class="in"><div class="sum" id="sum"></div><span id="fbtns"></span></div></footer>
 <script>
 const T = new URLSearchParams(location.search).get('t');
 const api = (p, body) => fetch(p + '?t=' + T, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}).then((r) => r.json());
@@ -103,7 +106,7 @@ function statusBadge(p) {
 // ---------------------------------------------------------------- choose
 function renderChoose() {
   const pr = S.profile || {};
-  draft = { choice: Object.fromEntries(S.platforms.map((p) => [p.id, p.choice])), keywords: [...S.selectedKeywords], extra: '', days: S.days, pace: S.pace, groups: (S.groups || []).join('\n'), acceptRisk: false, restart: false, perPlatform: S.perPlatform, idleMinutes: S.idleMinutes, comments: S.comments !== false, goalOn: S.leadTarget > 0, leadTarget: S.leadTarget || 10, maxHours: S.maxHours || 4, area: S.area || '', areaMode: S.areaMode || 'first', areaSearch: !!S.areaSearch,
+  draft = { choice: Object.fromEntries(S.platforms.map((p) => [p.id, p.choice])), keywords: [...S.selectedKeywords], extra: '', days: S.days, pace: S.pace, groups: (S.groups || []).join('\n'), acceptRisk: false, restart: false, perPlatform: S.perPlatform, idleMinutes: S.idleMinutes, comments: S.comments !== false, goalOn: S.leadTarget > 0, leadTarget: S.leadTarget || 10, maxHours: S.maxHours || 4, area: S.area || '', areaMode: S.areaMode || 'first', areaSearch: !!S.areaSearch, ai: (S.ai && S.ai.choice) || 'agent',
     profile: { name: pr.name || '', description: pr.description || '', leads: pr.leads || '', offerings: (pr.offerings || []).join(', ') } };
   const kw1 = () => String(draft.keywords[0] || 'your keyword').replace(/["“”]/g, '');
   app.innerHTML = '<h1>Social Lead Finder</h1><p class="muted">Choose what to search this time. It only reads: it never posts, likes, follows, joins or messages anyone.</p>'
@@ -113,6 +116,7 @@ function renderChoose() {
     + '<label class="fld">Who would be a good lead? <span class="muted">(optional)</span><textarea id="pleads" maxlength="' + S.profileLimits.leads + '" placeholder="For example: people asking where to buy comfortable sandals, comparing brands, or praising handmade footwear.">' + esc(draft.profile.leads) + '</textarea></label>'
     + '<div class="two"><label class="fld">Products or services <span class="muted">(comma separated, optional)</span><input type="text" id="poffer" value="' + esc(draft.profile.offerings) + '" placeholder="For example: leather sandals, custom sizing"></label>'
     + '<label class="fld">Name <span class="muted">(business, brand or product; optional)</span><input type="text" id="pname" maxlength="' + S.profileLimits.name + '" value="' + esc(draft.profile.name) + '"></label></div></section>'
+    + aiCard()
     + '<section class="card"><h2>Platforms</h2><div class="tools"><button data-q="logged">Logged-in only</button><button data-q="all">All</button><button data-q="none">None</button><button id="refresh">Check logins again</button><span class="lc muted" id="lc"></span></div>'
     + S.platforms.map((p) => '<div class="row"><div><span class="name">' + esc(p.name) + '</span><span id="st-' + p.id + '">' + statusBadge(p) + '</span>'
       + (p.risky ? '<span class="badge b-risk">account risk</span>' : '') + '</div>'
@@ -171,8 +175,13 @@ function renderChoose() {
       e.preventDefault(); addKeyword(b.dataset.idea, false); b.remove();
     });
   }
+  app.querySelectorAll('input[name=ai]').forEach((r) => r.addEventListener('change', () => { if (r.checked) chooseAi(r.value); }));
+  app.addEventListener('click', (e) => {
+    const b = e.target.closest('#llamago,#llamaretry'); if (!b) return;
+    e.preventDefault(); if (b.id === 'llamago') openDlg(); else { dlgMode = 'progress'; api('/action', { type: 'llama-setup' }); renderDlg(); if (!dlg().open) dlg().showModal(); }
+  });
   $('#ideasbtn').addEventListener('click', () => {
-    $('#ideasnote').textContent = 'Asking your AI agent…';
+    $('#ideasnote').textContent = draft.ai === 'llama' ? 'Asking Llama…' : 'Asking your AI agent…';
     api('/action', { type: 'ideas', profile: profileNow(), keywords: allKeywords(), area: draft.area, platforms: picked().map((p) => p.id) }).then((r) => { if (r && r.error) $('#ideasnote').textContent = r.error; });
   });
   const prof = (k, el) => $(el).addEventListener('input', (e) => { draft.profile[k] = e.target.value; sync(); quickSoon(); });
@@ -195,7 +204,7 @@ function renderChoose() {
   $('#extra').addEventListener('blur', () => typed(true));
   $('#groups').addEventListener('input', (e) => { draft.groups = e.target.value; sync(); renderGroups(true); });
   $('#fbfind').addEventListener('click', () => { $('#fbnote').textContent = 'Looking in your Facebook groups list… (a tab opens and closes again)'; api('/action', { type: 'fb-groups' }); });
-  $('#fbdisc').addEventListener('click', () => { $('#fbdnote').textContent = 'Looking for public groups about this: Facebook\'s own group search, and your AI agent searches the web for the biggest groups (a tab opens and closes again; it takes a minute or two)'; api('/action', { type: 'fb-discover', keywords: allKeywords(), area: draft.area, profile: profileNow() }); });
+  $('#fbdisc').addEventListener('click', () => { $('#fbdnote').textContent = draft.ai === 'llama' ? 'Looking for public groups about this with Facebook\'s own group search (a tab opens and closes again; it takes a minute)' : 'Looking for public groups about this: Facebook\'s own group search, and your AI agent searches the web for the biggest groups (a tab opens and closes again; it takes a minute or two)'; api('/action', { type: 'fb-discover', keywords: allKeywords(), area: draft.area, profile: profileNow() }); });
   app.querySelectorAll('.glist').forEach((l) => l.addEventListener('change', (e) => {
     const c = e.target.closest('input[data-g]'); if (!c) return;
     const have = draft.groups.split('\n').map((s) => s.trim()).filter(Boolean);
@@ -257,16 +266,18 @@ const ideaChip = (x) => '<button class="chip idea" data-idea="' + esc(x.keyword)
 const fresh = (list) => (list || []).filter((x) => !allKeywords().some((k) => bareKw(k) === bareKw(x.keyword)));
 let ideasSeen = '';
 function renderIdeas(force) {
-  const I = S.ideas || {}; const key = JSON.stringify(I) + (force ? allKeywords().join('|') : '');
+  const I = S.ideas || {}; const key = JSON.stringify(I) + draft.ai + (force ? allKeywords().join('|') : '');
   if (key === ideasSeen && !force) return; ideasSeen = key;
   const note = $('#ideasnote'); const box = $('#agentideas'); if (!note || !box) return;
   const ago = (t) => { const m = Math.round((Date.now() - Date.parse(t)) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : 'earlier'; };
-  note.textContent = I.status === 'waiting' ? 'Waiting for your AI agent… (it answers in the chat where it runs this tool, usually within a minute or two)'
+  const lm = draft.ai === 'llama';
+  note.textContent = lm ? (I.status === 'waiting' ? 'Llama is thinking of keyword ideas… (a minute or so)' : I.status === 'timeout' ? 'Llama gave no ideas this time. Try again, or use the quick ideas below.' : I.status === 'ready' ? 'Ideas from Llama (' + ago(I.at) + '): press one to add it. Hover for why.' : '')
+    : I.status === 'waiting' ? 'Waiting for your AI agent… (it answers in the chat where it runs this tool, usually within a minute or two)'
     : I.status === 'timeout' ? 'Your AI agent has not answered. Ask it in its chat to write the keyword ideas the form asked for, or use the quick ideas below.'
       : I.status === 'ready' ? 'Ideas from your AI agent (' + ago(I.at) + '): press one to add it. Hover for why.' : '';
   const list = fresh(I.list);
   box.innerHTML = I.status === 'ready' ? (list.length ? '<div class="chips">' + list.map(ideaChip).join('') + '</div>' : '<p class="sub">All of your AI agent&#39;s ideas are in your keywords.</p>') : '';
-  $('#ideasbtn').textContent = I.status === 'ready' ? 'Ask my AI agent for more ideas' : 'Ask my AI agent for keyword ideas';
+  $('#ideasbtn').textContent = 'Ask ' + (lm ? 'Llama' : 'my AI agent') + (I.status === 'ready' ? ' for more ideas' : ' for keyword ideas');
   $('#ideasbtn').disabled = I.status === 'waiting';
 }
 let quickTimer = null;
@@ -302,6 +313,7 @@ function sync() {
   let why = '';
   if (checking) why = 'Checking your logins…';
   else if (draft.profile.description.trim().length < 10) why = 'Describe what you are promoting (at the top of this page).';
+  else if (draft.ai === 'llama' && !llamaOk()) why = (L().status === 'custom' || L().status === 'unsupported') && J().status !== 'running' ? (L().reason || 'Llama cannot be set up here.') + ' Choose My AI agent.' : J().status === 'running' ? 'Setting up your local Llama: ' + (J().text || '') + (J().pct != null ? ' (' + J().pct + '%)' : '') + '. Start works when it is done.' : 'Your local Llama is not set up yet: press Set up Llama, or choose My AI agent.';
   else if (!ps.length) why = 'Choose at least one platform to search.';
   else if (!kws.length) why = 'Choose at least one keyword.';
   else if (risky.length && !draft.acceptRisk) why = 'Tick the account-risk box to include ' + risky.map((p) => p.name).join(', ') + '.';
@@ -326,7 +338,7 @@ function sync() {
 }
 async function start() {
   $('#start').disabled = true;
-  const r = await api('/submit', { choice: draft.choice, keywords: allKeywords(), days: Number(draft.days), pace: draft.pace, groups: draft.groups.split('\n').map((s) => s.trim()).filter(Boolean), acceptRisk: draft.acceptRisk, restart: draft.restart, perPlatform: Number(draft.perPlatform), idleMinutes: Number(draft.idleMinutes), comments: draft.comments, leadTarget: draft.goalOn ? Number(draft.leadTarget) : 0, maxHours: Number(draft.maxHours), area: draft.area.trim(), areaMode: draft.areaMode, areaSearch: draft.areaSearch, profile: profileNow() }).catch(() => ({ error: 'The Social Lead Finder script is not answering.' }));
+  const r = await api('/submit', { choice: draft.choice, keywords: allKeywords(), days: Number(draft.days), pace: draft.pace, groups: draft.groups.split('\n').map((s) => s.trim()).filter(Boolean), acceptRisk: draft.acceptRisk, restart: draft.restart, perPlatform: Number(draft.perPlatform), idleMinutes: Number(draft.idleMinutes), comments: draft.comments, leadTarget: draft.goalOn ? Number(draft.leadTarget) : 0, maxHours: Number(draft.maxHours), area: draft.area.trim(), areaMode: draft.areaMode, areaSearch: draft.areaSearch, profile: profileNow(), ai: draft.ai }).catch(() => ({ error: 'The Social Lead Finder script is not answering.' }));
   if (r.error) { const e = $('#error'); e.textContent = r.error; e.hidden = false; window.scrollTo(0, 0); sync(); }
 }
 const have = () => new Set(draft.groups.split('\n').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean));
@@ -345,7 +357,7 @@ function renderGroups(force) {
     list.innerHTML = (g.list || []).map((x) => groupRow(x, '')).join('');
   }
   if (d) {
-    dnote.innerHTML = d.status === 'looking' ? 'Looking for public groups about this: Facebook&#39;s own group search, and your AI agent searches the web for the biggest groups (a tab opens and closes again; it takes a minute or two)'
+    dnote.innerHTML = d.status === 'looking' ? (draft.ai === 'llama' ? 'Looking for public groups about this with Facebook&#39;s own group search (a tab opens and closes again; it takes a minute)' : 'Looking for public groups about this: Facebook&#39;s own group search, and your AI agent searches the web for the biggest groups (a tab opens and closes again; it takes a minute or two)')
       : esc(said(d, d.status === 'none' && !d.list.length ? 'No public groups about this were found. Try other keywords, or ask your AI agent in its chat.'
         : (d.status === 'none' ? 'No new public groups this time. ' : '') + d.list.length + ' public group' + (d.list.length === 1 ? '' : 's') + ' about this, the biggest and busiest first. Tick the ones to search inside (no need to join). '
           + 'To post replies in a group, open it and press Join yourself on Facebook; some groups ask a few questions or an admin approves you first. This tool never joins for you.'));
@@ -356,12 +368,109 @@ function renderGroups(force) {
 function updateChoose() {
   for (const p of S.platforms) { const el = document.getElementById('st-' + p.id); if (el) el.innerHTML = statusBadge(p); }
   const lc = $('#lc'); if (lc) lc.textContent = S.loginCheck === 'checking' ? 'Checking your logins…' : S.loginCheck ? 'Logins checked at ' + new Date(S.loginCheck).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-  renderGroups(false); renderIdeas(false);
+  renderGroups(false); renderIdeas(false); renderAi(false);
   sync();
+}
+
+// ------------------------------------------------------------ the AI
+// the user's AI agent (default) or the free Llama on this computer; the first time Llama is chosen,
+// a popup says what the setup downloads, and this tool does the rest while the form stays open
+const L = () => (S.ai && S.ai.llama) || {};
+const J = () => (S.ai && S.ai.setup) || {};
+// ready: as checked, or the setup has just finished (the check after it follows a moment later)
+const llamaOk = () => L().status === 'ready' || J().status === 'done';
+const gbText = (n) => (Math.round(Number(n || 0) * 10) / 10) + ' GB';
+const dlg = () => document.getElementById('llamadlg');
+let dlgMode = null; let askWhenKnown = false; let jobWas = null; let aiSeen = '';
+function aiCard() {
+  return '<section class="card" id="aicard"><h2>Your AI</h2><p class="sub">The AI that checks which posts and comments are real leads, finds more keywords between the rounds of a lead goal, and helps write the replies.</p>'
+    + '<label class="pick"><input type="radio" name="ai" value="agent"' + (draft.ai !== 'llama' ? ' checked' : '') + '><span><b>My AI agent</b> <span class="muted">(the default: the AI assistant that runs this tool, for example Claude)</span></span></label>'
+    + '<label class="pick"><input type="radio" name="ai" value="llama"' + (draft.ai === 'llama' ? ' checked' : '') + '><span><b>A free Llama AI on this computer</b> <span class="muted">(Llama 3.1 8B: private, no account, nothing to pay; this tool sets it up the first time)</span> <span id="llamast"></span></span></label>'
+    + '<div id="llamabox"></div></section>';
+}
+const needsDownload = () => L().downloadGb > 0 || L().status === 'not-installed' || L().status === 'no-model';
+function chooseAi(v) {
+  draft.ai = v === 'llama' ? 'llama' : 'agent';
+  if (draft.ai === 'llama' && L().status === 'checking') { askWhenKnown = true; api('/action', { type: 'ai', ai: 'llama' }); }
+  else if (draft.ai === 'llama' && !llamaOk() && J().status !== 'running') {
+    if (needsDownload()) { api('/action', { type: 'ai', ai: 'llama' }); openDlg(); }
+    else api('/action', { type: 'llama-setup' }); // installed: it only needs starting
+  } else api('/action', { type: 'ai', ai: draft.ai });
+  app.querySelectorAll('input[name=ai]').forEach((r) => { r.checked = r.value === draft.ai; });
+  sync(); renderAi(true); renderIdeas(true);
+}
+function openDlg() { dlgMode = J().status === 'running' ? 'progress' : 'ask'; renderDlg(true); if (!dlg().open) dlg().showModal(); }
+function closeDlg() { dlgMode = null; if (dlg().open) dlg().close(); }
+let dlgSeen = '';
+function renderDlg(force) {
+  const l = L(); const j = J(); const body = document.getElementById('dlgbody'); if (!body || !dlgMode) return;
+  if (dlgMode !== 'ask') dlgMode = j.status === 'done' ? 'done' : j.status === 'error' ? 'error' : 'progress';
+  const key = dlgMode + '|' + (dlgMode === 'error' ? j.error : '') + '|' + l.status;
+  if (key !== dlgSeen || force) {
+    dlgSeen = key;
+    const big = l.status === 'not-installed';
+    const low = l.freeGb != null && l.needGb && l.freeGb < l.needGb;
+    body.innerHTML = dlgMode === 'ask'
+      ? '<h2 id="dlgh">Set up the free Llama AI</h2>'
+        + '<p>This is a one-time download of about <b>' + gbText(l.downloadGb || 4.9) + '</b>' + (big ? ': Ollama, the free program that runs Llama on your computer (about ' + gbText(l.ollamaGb) + '), and the Llama 3.1 model (about 4.9 GB)' : ': the Llama 3.1 model (Ollama is on this computer already)')
+        + '. On a typical home connection it takes <b>' + (big ? '20 to 60 minutes' : '10 to 40 minutes') + '</b>, longer on a slow one.</p>'
+        + '<p>You do not need to do anything. This tool ' + (big ? 'downloads Ollama from its official site, checks the download, installs it (just for you, no admin rights needed), starts it, ' : 'starts Ollama, ') + 'downloads the model and tests it. Leave this window open; you can keep working meanwhile.</p>'
+        + '<p>When it is done, this page tells you, and you go on with your search with Llama as your AI.</p>'
+        + (l.ramGb && l.ramGb < 7.5 ? '<p class="warn">This computer has ' + l.ramGb + ' GB of memory. Llama 3.1 8B needs about 8 GB, so it may be very slow here.</p>' : '')
+        + (low ? '<p class="err">It needs about ' + l.needGb + ' GB of free disk space; this computer has ' + l.freeGb + ' GB free. Free some space first.</p>' : '')
+        + '<p class="sub">Llama runs on this computer only, so what you search stays private. It is smaller than a big AI agent and judges leads less well: look over the pages before you reply.</p>'
+        + '<div class="dlgbtns"><button id="dlgno">Not now</button><button class="primary" id="dlgyes"' + (low ? ' disabled' : '') + '>Download and set up</button></div>'
+      : dlgMode === 'progress'
+        ? '<h2 id="dlgh">Setting up Llama</h2><p id="dlgtext"></p><div class="bar"><i id="dlgbar" style="width:0%"></i></div>'
+          + '<p class="sub">You can close this and fill in the rest of the form; the setup goes on, and this page tells you when it is done. Keep this window open.</p>'
+          + '<div class="dlgbtns"><button id="dlgclose">Close (it keeps going)</button></div>'
+        : dlgMode === 'done'
+          ? '<h2 id="dlgh">Llama is ready</h2><p>The free Llama AI is set up on this computer and chosen as your AI. Fill in the rest of the form and press <b>Start</b>: Llama checks what the search finds.</p>'
+            + '<div class="dlgbtns"><button class="primary" id="dlgok">Continue</button></div>'
+          : '<h2 id="dlgh">Llama could not be set up</h2><p class="err">' + esc(j.error || 'Something went wrong.') + '</p>'
+            + '<div class="dlgbtns"><button id="dlgagent">Use my AI agent</button><button class="primary" id="dlgretry">Try again</button></div>';
+  }
+  const t = document.getElementById('dlgtext'); const b = document.getElementById('dlgbar');
+  if (t) t.textContent = (j.text || 'Starting') + (j.pct != null ? ' (' + j.pct + '%)' : '') + '…';
+  if (b) b.style.width = (j.pct || 0) + '%';
+}
+dlg().addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.id === 'dlgno' || b.id === 'dlgagent') { closeDlg(); chooseAi('agent'); }
+  else if (b.id === 'dlgyes' || b.id === 'dlgretry') { dlgMode = 'progress'; api('/action', { type: 'llama-setup' }); renderDlg(true); }
+  else if (b.id === 'dlgclose' || b.id === 'dlgok') closeDlg();
+});
+// Escape: "Not now" before the setup starts; afterwards it only closes the popup
+dlg().addEventListener('cancel', (e) => { if (dlgMode === 'ask') { e.preventDefault(); closeDlg(); chooseAi('agent'); } else dlgMode = null; });
+function renderAi(force) {
+  const st = document.getElementById('llamast'); const box = document.getElementById('llamabox'); if (!st || !box) return;
+  const l = L(); const j = J();
+  if (askWhenKnown && l.status !== 'checking') { askWhenKnown = false; if (draft.ai === 'llama') chooseAi('llama'); }
+  // the setup has just ended: the popup says so, so the user can go on
+  if (jobWas === 'running' && (j.status === 'done' || j.status === 'error') && !dlg().open && draft.ai === 'llama') { dlgMode = 'progress'; renderDlg(true); dlg().showModal(); }
+  jobWas = j.status;
+  if (dlgMode) renderDlg(false);
+  const key = [draft.ai, l.status, j.status, j.error, llamaOk()].join('|');
+  if (key !== aiSeen || force) {
+    aiSeen = key;
+    st.innerHTML = j.status === 'running' ? '<span class="badge b-wait">setting up…</span>' : llamaOk() ? '<span class="badge b-ok">ready</span>'
+      : l.status === 'checking' ? '<span class="badge b-wait">checking…</span>' : j.status === 'error' ? '<span class="badge b-risk">setup failed</span>' : '<span class="badge b-no">not set up yet</span>';
+    box.innerHTML = draft.ai !== 'llama' ? ''
+      : j.status === 'running' ? '<p class="sub" id="lbtext"></p><div class="bar"><i id="lbbar" style="width:0%"></i></div><p class="sub">You can fill in the rest of the form meanwhile; Start works when Llama is ready.</p>'
+        : llamaOk() ? '<p class="sub">Llama checks what the search finds, adds keywords between the rounds of a lead goal and writes reply drafts. It has no web search, so public Facebook groups are found with Facebook&#39;s own group search.</p>'
+          : j.status === 'error' ? '<p class="err">' + esc(j.error) + '</p><button id="llamaretry">Try again</button>'
+            : l.status === 'checking' ? '<p class="sub">Checking whether Llama is on this computer…</p>'
+              : (l.status === 'custom' || l.status === 'unsupported') ? '<p class="err">' + esc(l.reason || 'Llama cannot be set up here.') + '</p>'
+                : '<p class="sub">Llama is not set up on this computer yet.</p><button id="llamago">Set up Llama…</button>';
+  }
+  const t = document.getElementById('lbtext'); const b = document.getElementById('lbbar');
+  if (t) t.textContent = (j.text || 'Starting') + (j.pct != null ? ' (' + j.pct + '%)' : '') + '…';
+  if (b) b.style.width = (j.pct || 0) + '%';
 }
 
 // ------------------------------------------------------------ the run
 function renderRun() {
+  if (dlg().open) dlg().close(); // the search has started: no popup over it
   foot.hidden = !['login', 'search', 'wall'].includes(S.phase);
   if (!foot.hidden) {
     $('#sum').textContent = S.phase === 'login' ? 'Waiting for your logins.' : 'Searching. The window is minimized; you can keep working.';

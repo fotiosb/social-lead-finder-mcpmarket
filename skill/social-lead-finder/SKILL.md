@@ -59,6 +59,7 @@ they read and write `./leadfinder/` there. Only `collect-browser.js` needs a pac
 | `rank.js` | none | `ingest` all saved results into one ranked queue |
 | `draft.js` | local Llama only (optional) | `brief`/`save` for your drafts; `suggest`/`run` with Llama (the reply desk uses it too) |
 | `local-agent.js` | local Llama only (optional) | with `--agent llama`, the local model does the AI agent's checks and keyword steps (not run directly) |
+| `llama-setup.js` | GitHub (Ollama's releases) and Ollama on this computer, only after the user agrees | downloads, checks, installs and starts Ollama and the Llama model: `status`, `install --yes` |
 | `agentio.js` | none | reads the JSON files and answers an AI agent writes (not run directly) |
 | `review.js` | 127.0.0.1 only | review page (`--serve` saves marks live), `list`, `set` statuses |
 
@@ -528,9 +529,32 @@ ones.
 
 For users without a capable AI agent, or to run without one: the search script asks a Llama
 model on their own computer the AI agent's questions itself and acts on the answers, in the same
-process, so nobody has to watch the output. Set it once with `node scripts/setup.js init --agent
-llama` (back with `--agent host`), or add `--agent llama` to `search` and `report`. It needs
-Ollama with a model, the same as **Optional: local Llama** above (`node scripts/draft.js check`).
+process, so nobody has to watch the output.
+
+**The user chooses it in the form** ("Your AI": *A free Llama AI on this computer*). The first
+time, a popup says it is a one-time download of about 7 GB (Ollama about 2 GB, the model about
+4.9 GB; 20 to 60 minutes on a typical connection) and that the tool does the rest. After they
+press *Download and set up*, `llama-setup.js` does everything while the form stays open (the form
+waits as long as the setup runs):
+1. downloads Ollama from its official GitHub releases (an interrupted download resumes) and checks
+   it against the release's SHA-256 list; a damaged download is never run,
+2. installs it for this user only, no admin rights (Windows: the official installer, silently;
+   macOS: Ollama.app in ~/Applications; Linux: the official archive in ~/.local/share, which
+   needs `zstd`),
+3. starts it (http://localhost:11434, this computer only),
+4. downloads `llama3.1:8b` through Ollama,
+5. tests one answer, and saves Llama as the user's AI (`agent: "llama"` in config.json).
+Each step is skipped when already done; an installed Ollama that is not running is started
+without asking. The output shows `LLAMA SETUP: ...` lines (progress, every 10%), then
+`LLAMA SETUP DONE` or `LLAMA SETUP FAILED: <why>`: nothing for you to do but tell the user in one
+line if it failed. During a search with Llama, its questions are printed as `For the local Llama
+(...)` instead of `REVIEW NEEDED` / `KEYWORDS NEEDED` / `LEAD GOAL`: Llama answers them itself;
+never run `report` for them. The page then says Llama is ready, and the user presses Start. The reply desk's
+Llama option uses the same setup ("Set up Llama for me").
+
+Without the form: `node scripts/llama-setup.js status`, and `node scripts/llama-setup.js install
+--yes` **only after the user agreed to the download**. Then `node scripts/setup.js init --agent
+llama` (back with `--agent host`), or add `--agent llama` to `search` and `report`.
 
 What it does, and what it can't:
 - **Checks** every post and comment lead against what the user promotes, a few at a time, as
@@ -544,8 +568,9 @@ What it does, and what it can't:
   search step for LinkedIn, X and Instagram (4b) is not done; search those in the browser or
   leave them out.
 - **Replies:** the reply desk offers Llama only (no "my own AI agent").
-- If Ollama is not running, the search stops at `LLAMA NOT READY` with everything saved; start
-  it, then `node scripts/collect-browser.js report --agent llama` goes on from the same step.
+- If Ollama can't be reached (and is not installed, or does not start), the search stops at
+  `LLAMA NOT READY` with everything saved; set it up (above), then
+  `node scripts/collect-browser.js report --agent llama` goes on from the same step.
 
 A small model judges less well than a large AI agent: the user should look over the pages before
 replying, and `llama3.1:8b` or bigger is recommended for the checks (`llama3.2:3b` is weak at them).

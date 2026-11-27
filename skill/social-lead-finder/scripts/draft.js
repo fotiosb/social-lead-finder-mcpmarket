@@ -197,8 +197,17 @@ export async function check(s) {
   try {
     const res = await fetch(`${s.llm.baseUrl}/models`, { signal: AbortSignal.timeout(10000) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const ids = ((await res.json()).data || []).map((m) => m.id);
+    let ids = ((await res.json()).data || []).map((m) => m.id);
     const m = s.llm.model;
+    if (!ids.length) {
+      // an empty list: Ollama with no model yet says so in its own list too (other servers list none)
+      const tags = await fetch(`${s.llm.baseUrl.replace(/\/v1$/, '')}/api/tags`, { signal: AbortSignal.timeout(10000) })
+        .then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (Array.isArray(tags?.models)) {
+        ids = tags.models.map((x) => x.name || x.model).filter(Boolean);
+        if (!ids.length) return { ok: false, ids, reason: `model "${m}" is not downloaded yet at ${s.llm.baseUrl}` };
+      }
+    }
     const found = !ids.length || ids.some((id) => id === m || id === `${m}:latest` || `${id}:latest` === m);
     return { ok: found, ids, reason: found ? null : `model "${m}" is not available at ${s.llm.baseUrl}` };
   } catch (e) {
@@ -221,11 +230,12 @@ export async function llamaStatus(s) {
  * Downloads the model through Ollama's own API (only after the user pressed Download). Calls
  * onProgress({status, pct}) as it goes. Needs Ollama itself; it never installs software.
  */
-export async function pullModel(s, onProgress = () => {}) {
+export async function pullModel(s, onProgress = () => {}, { signal } = {}) {
   const base = localOnly(s.llm.baseUrl).replace(/\/v1$/, '');
-  const res = await fetch(`${base}/api/pull`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: s.llm.model, stream: true }) });
+  const res = await fetch(`${base}/api/pull`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: s.llm.model, stream: true }), signal });
   if (!res.ok || !res.body) throw new Error(`Ollama could not download ${s.llm.model} (HTTP ${res.status}). Is this Ollama, and is it up to date?`);
-  const dec = new TextDecoder(); let buf = '';
+  // the model comes in parts (one big, a few tiny): the percentage is over all of them and never goes back
+  const dec = new TextDecoder(); let buf = ''; const parts = new Map(); let pct = null; let ok = false;
   for await (const chunk of res.body) {
     buf += dec.decode(chunk, { stream: true });
     let i;
@@ -234,9 +244,16 @@ export async function pullModel(s, onProgress = () => {}) {
       if (!line) continue;
       let m; try { m = JSON.parse(line); } catch { continue; }
       if (m.error) throw new Error(m.error);
-      onProgress({ status: m.status || '', pct: m.total ? Math.round((100 * (m.completed || 0)) / m.total) : null });
+      if (m.status === 'success') ok = true;
+      if (m.total) parts.set(m.digest || m.status || '', { total: m.total, completed: m.completed || 0 });
+      if (parts.size) {
+        let t = 0; let c = 0; for (const p of parts.values()) { t += p.total; c += p.completed; }
+        pct = Math.max(pct ?? 0, Math.round((100 * c) / t));
+      }
+      onProgress({ status: m.status || '', pct });
     }
   }
+  if (!ok) throw new Error(`The download of ${s.llm.model} stopped before the end. It goes on from where it stopped next time.`);
   return true;
 }
 

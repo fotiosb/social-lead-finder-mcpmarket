@@ -63,8 +63,9 @@ import { sourcesFor, BROWSER_RISKY, BROWSER_DEFAULT, pickPosts, platformName, PL
 import { onTopic, tidyCounts, topicTerms, scoreItem, parseWhen, keywordHits, normaliseUrl, ASKS, asksFor, showsInterest } from './rank.js';
 import { makeRun, saveRun, loadRun, dropFromRun, runListing, writeReports, addWebResults, mergeRound, goalStatus, leadCount, markAsking, restoreInRun, restartGoal } from './review.js';
 import { startDesk, deskItems, loadDesk, saveDesk, deskItem, mergeDrafts, findReplyBox, isDeskUrl, deskView, draftsNeededFile, ONE_LINE } from './desk.js';
-import { loadSettings, llamaStatus, pullModel, draftWithLlama, systemPrompt, cleanReply, flagReply, ANGLES, PLATFORM_NOTES } from './draft.js';
+import { loadSettings, llamaStatus, draftWithLlama, systemPrompt, cleanReply, flagReply, ANGLES, PLATFORM_NOTES } from './draft.js';
 import { llamaReady, llamaReview, llamaKeywordStep, llamaIdeas } from './local-agent.js';
+import { setupStatus as llamaSetupStatus, setupLlama, startInstalled } from './llama-setup.js';
 import { profileOf, checkProfile, applyProfile, reviewContext, quickIdeas, ideasBrief, readIdeas, subjectPhrases, localWords, IDEAS_FILE, IDEAS_BRIEF, LIMITS as PROFILE_LIMITS } from './profile.js';
 import { facebookGroupCards, facebookGroupPage, rankGroups, groupQueries, groupIdeasBrief, readGroupIdeas, GROUP_IDEAS_FILE, GROUP_IDEAS_BRIEF, GROUPS_PER_TURN, MIN_MEMBERS } from './groups.js';
 
@@ -1514,6 +1515,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
   save();
 
   let finish; const ended = new Promise((r) => { finish = r; });
+  const deskStop = new AbortController();
   let replyTab = null; let looping = false; let lastSeen = Date.now();
   const llamaLoop = async () => {
     if (looping) return;
@@ -1532,7 +1534,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
           if (!q.drafts.length) q.failed = 'no text came back';
         } catch (e) {
           q.failed = e.message.split('\n')[0];
-          if (/cannot reach|ECONNREFUSED|fetch failed|ECONNRESET/i.test(e.message)) desk.llama = await llamaStatus(s);
+          if (/cannot reach|ECONNREFUSED|fetch failed|ECONNRESET/i.test(e.message)) desk.llama = await deskLlama(s);
         } finally { q.drafting = false; save(); }
       }
     } finally { looping = false; desk.drafting = null; }
@@ -1605,9 +1607,11 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
       case 'ai': {
         desk.ai = a.ai === 'agent' && !desk.noHost ? 'agent' : 'llama';
         const c = readConfig(); c.replyAi = desk.ai; writeJson(path.join(DIR, 'config.json'), c);
+        // Llama chosen: an installed Ollama that is not running is started (no download)
+        if (desk.ai === 'llama' && desk.llama?.status !== 'ready') deskLlama(s).then((st) => { desk.llama = { ...st, checkedAt: new Date().toISOString() }; }).catch(() => {});
         save(); return { ok: true };
       }
-      case 'llama-check': desk.llama = { ...(await llamaStatus(s)), checkedAt: new Date().toISOString() }; if (desk.llama.status === 'ready') llamaLoop(); return { ok: true };
+      case 'llama-check': desk.llama = { ...(await deskLlama(s, desk.ai === 'llama')), checkedAt: new Date().toISOString() }; if (desk.llama.status === 'ready') llamaLoop(); return { ok: true };
       case 'search-again': {
         const g = goalStatus(run);
         if (!g || g.open || g.why === 'reached') return { error: 'There is nothing to search again for.' };
@@ -1617,11 +1621,17 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
       }
       case 'llama-pull': {
         if (desk.pull && !desk.pull.done && !desk.pull.error) return { ok: true };
-        desk.pull = { pct: 0, status: 'starting' };
-        console.log(`Downloading ${s.llm.model} through Ollama (the user pressed Download)...`);
-        pullModel(s, (p) => { desk.pull = p; })
-          .then(async () => { desk.pull = { done: true }; desk.llama = await llamaStatus(s); console.log(`${s.llm.model} is ready.`); llamaLoop(); })
-          .catch((e) => { desk.pull = { error: e.message.split('\n')[0] }; });
+        // the whole setup: Ollama when it is missing (download, checksum, install, start), then the model
+        desk.pull = { pct: null, status: 'Setting up Llama' };
+        console.log('LLAMA SETUP: the user agreed on the reply desk; this tool sets up the local Llama (nothing for you to do).');
+        const job = {};
+        const tick = setInterval(() => { if (job.status === 'running') desk.pull = { pct: job.pct ?? null, status: job.text }; }, 1000);
+        setupLlama(s, { job, signal: deskStop.signal }).then(async (ok) => {
+          clearInterval(tick);
+          desk.pull = ok ? { done: true } : { error: job.error };
+          desk.llama = await llamaStatus(s);
+          if (ok) llamaLoop();
+        });
         return { ok: true };
       }
       case 'start': {
@@ -1629,7 +1639,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
         let mode = ['manual', 'llama', 'agent'].includes(a.mode) ? a.mode : 'manual';
         if (mode === 'agent' && desk.noHost) mode = 'llama'; // the local Llama is the only AI here
         if (mode === 'llama') {
-          desk.llama = await llamaStatus(s);
+          desk.llama = await deskLlama(s);
           if (desk.llama.status !== 'ready') return { error: 'Llama is not ready yet: see the line next to it.' };
         }
         desk.mode = mode;
@@ -1714,6 +1724,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
   browser.once('disconnected', onGone);
   const idle = setInterval(() => { if (Date.now() - lastSeen > 8 * 3600e3) finish('idle'); }, 60000);
   const why = await ended;
+  deskStop.abort(); // a Llama setup still running stops with the desk (it resumes another time)
   clearInterval(idle);
   browser.off?.('disconnected', onGone);
   if (why !== 'agent' && why !== 'search-again') desk.closed = true;
@@ -1748,13 +1759,13 @@ async function finishRun(result, skipped, opts, browser, goal = null, area = nul
   if (review === 'agent') {
     browser?.disconnect(); // the window stays open for the pages
     printReviewContext();
-    console.log('REVIEW NEEDED: check every post (p..) and lead (c..) above against what the user promotes (above). Drop the ones that are not real leads for it'
-      + ' and open the pages: node scripts/collect-browser.js report --drop p3,c7 (or just `report` when all are fine).');
+    console.log(agentLine(opts, 'REVIEW NEEDED: check every post (p..) and lead (c..) above against what the user promotes (above). Drop the ones that are not real leads for it'
+      + ' and open the pages: node scripts/collect-browser.js report --drop p3,c7 (or just `report` when all are fine).'));
     if (run.goal) {
       saveRun({ ...run, goal: { ...run.goal, awaiting: true } });
-      console.log(`LEAD GOAL: ${run.goal.target} leads kept after your check (stop after ${run.goal.maxHours} hours). When fewer are kept, \`report --drop\` searches the next round`
-        + ' straight away: first what has not been searched yet, then, after a pass of the keywords and one more round, a wider date window. It prints the new posts and leads for you to check the same way.');
-      printKeywordStep(run);
+      console.log(agentLine(opts, `LEAD GOAL: ${run.goal.target} leads kept after your check (stop after ${run.goal.maxHours} hours). When fewer are kept, \`report --drop\` searches the next round`
+        + ' straight away: first what has not been searched yet, then, after a pass of the keywords and one more round, a wider date window. It prints the new posts and leads for you to check the same way.'));
+      printKeywordStep(run, opts);
     }
     const need = asked({ posts: run.posts.map((p) => p.id), leads: run.leads.map((l) => l.id), keywords: !!run.goal });
     if (agentIsLlama(opts)) await llamaDrive(need, opts);
@@ -1796,7 +1807,7 @@ async function report(opts) {
   const unseen = run.posts.filter((p) => p.unchecked);
   if (unseen.length && !opts.drafts) {
     saveRun(seen(run));
-    console.log(`\nREVIEW NEEDED: ${unseen.length} new web search result${unseen.length === 1 ? '' : 's'} to check first:`);
+    console.log(agentLine(opts, `\nREVIEW NEEDED: ${unseen.length} new web search result${unseen.length === 1 ? '' : 's'} to check first:`));
     runListing({ ...run, posts: unseen, leads: [] }, (l) => { if (!/^(LEADS IN COMMENTS|RESULTS)/.test(l)) console.log(l); });
     printReviewContext();
     console.log('Drop the ones that are not real leads for what the user promotes and open the pages: node scripts/collect-browser.js report --drop p40 (or just `report`).');
@@ -1833,14 +1844,14 @@ async function report(opts) {
 Round ${now.round}: ${r.posts.length} new post${r.posts.length === 1 ? '' : 's'} and ${r.leads.length} new possible lead${r.leads.length === 1 ? '' : 's'}. ${now.text}`);
       runListing({ ...run, posts: r.posts, leads: r.leads, droppedItems: { posts: r.outside || [], leads: [] } });
       printReviewContext();
-      console.log('REVIEW NEEDED: check the new posts and leads above the same way and run node scripts/collect-browser.js report --drop p40,c9 (or just `report`): it opens the pages.');
+      console.log(agentLine(opts, 'REVIEW NEEDED: check the new posts and leads above the same way and run node scripts/collect-browser.js report --drop p40,c9 (or just `report`): it opens the pages.'));
       return asked({ posts: r.posts.map((p) => p.id), leads: r.leads.map((l) => l.id), keywords: false });
     }
     if (!run.goal.stopped && !now.open && now.why === 'exhausted') {
       // nothing left to search: only new keywords can find more
       saveRun({ ...run, goal: { ...run.goal, awaiting: true } });
-      printKeywordStep(run);
-      console.log(`REVIEW NEEDED: ${now.text} Add keywords with node scripts/collect-browser.js report --add-keywords "a,b" to search on (straight away, without asking the user), or run \`report\` to open the pages.`);
+      printKeywordStep(run, opts);
+      console.log(agentLine(opts, `REVIEW NEEDED: ${now.text} Add keywords with node scripts/collect-browser.js report --add-keywords "a,b" to search on (straight away, without asking the user), or run \`report\` to open the pages.`));
       return asked({ posts: [], leads: [], keywords: true, exhausted: true });
     }
     if (!run.goal.stopped && now.open) {
@@ -1849,9 +1860,9 @@ Round ${now.round}: ${r.posts.length} new post${r.posts.length === 1 ? '' : 's'}
       console.log(`\nRound ${now.round}: ${r.posts.length} new post${r.posts.length === 1 ? '' : 's'} and ${r.leads.length} new possible lead${r.leads.length === 1 ? '' : 's'}.`);
       if (r.posts.length || r.leads.length || (r.outside || []).length) runListing({ ...run, posts: r.posts, leads: r.leads, droppedItems: { posts: r.outside || [], leads: [] } });
       printReviewContext();
-      printKeywordStep(run);
-      console.log(`REVIEW NEEDED: ${r.posts.length || r.leads.length ? 'check the new posts and leads above the same way, and ' : ''}run node scripts/collect-browser.js report`
-        + `${r.posts.length || r.leads.length ? ' --drop p40,c9' : ''} with your keyword changes, straight away (the next round starts then). ${now.text} --stop-goal ends it and opens the pages.`);
+      printKeywordStep(run, opts);
+      console.log(agentLine(opts, `REVIEW NEEDED: ${r.posts.length || r.leads.length ? 'check the new posts and leads above the same way, and ' : ''}run node scripts/collect-browser.js report`
+        + `${r.posts.length || r.leads.length ? ' --drop p40,c9' : ''} with your keyword changes, straight away (the next round starts then). ${now.text} --stop-goal ends it and opens the pages.`));
       return asked({ posts: r.posts.map((p) => p.id), leads: r.leads.map((l) => l.id), keywords: true });
     }
     }
@@ -1895,7 +1906,7 @@ export async function llamaDrive(need, opts, { review = llamaReview, keywordStep
   const s = loadSettings(opts);
   const st = await ready(s);
   if (!st.ok) {
-    console.log(`\nLLAMA NOT READY: ${st.reason || 'the model could not be reached'}. Nothing is lost: start Ollama (check with node scripts/draft.js check), then run node scripts/collect-browser.js report --agent llama to go on.`);
+    console.log(`\nLLAMA NOT READY: ${st.reason || 'the model could not be reached'}. Nothing is lost. Set it up or start it: node scripts/llama-setup.js status (and install --yes once the user agrees to the download), then run node scripts/collect-browser.js report --agent llama to go on.`);
     return null;
   }
   for (let step = 0; need && step < 200; step++) {
@@ -1941,7 +1952,7 @@ export function changeKeywords(keywords, { add = [], drop = [], first = [] } = {
 }
 
 /** For the AI agent, while the goal is open: what each keyword found, and its keyword step. */
-function printKeywordStep(run) {
+function printKeywordStep(run, opts = {}) {
   const g = run.goal; const s = g?.search; if (!s) return;
   const plan = g.plan || { days: s.days, jobs: {} };
   const kws = goalKeywords(s);
@@ -1949,11 +1960,11 @@ function printKeywordStep(run) {
   for (const l of keywordReport(plan, kws, s.platforms)) console.log(l);
   const left = planQueue(jobsFor(s.platforms, kws, { facebookGroups: s.groups || [] }, {}), plan).pending.length;
   const local = !!s.area || localWords(`${readConfig().business?.description || ''} ${(s.userKeywords || s.keywords).join('. ')}`);
-  console.log(`KEYWORDS NEEDED: ${leadCount(run)} of ${g.target} leads so far. Judge which keywords work for what the user promotes and, on the same report command,`
+  console.log(agentLine(opts, `KEYWORDS NEEDED: ${leadCount(run)} of ${g.target} leads so far. Judge which keywords work for what the user promotes and, on the same report command,`
     + ` add 5 to 10 new ones that people who could become leads would type (their questions, problems, needs, comparisons, everyday names; ${local ? (s.area ? `adding "${String(s.area).split(',')[0].trim()}" to some is fine` : '"near me" on some is fine: the user works locally') : 'no "near me" and no places: the user named none'})`
     + ' with --add-keywords "a,b"; put the most promising first with --keywords-first "a,b"; drop ones that cannot work with --drop-keywords "x" (the user\'s own keywords stay unless they found nothing anywhere).'
     + ` ${left ? `${left} search${left === 1 ? ' is' : 'es are'} not done yet in this date window; they come first.` : 'Everything has been searched in this date window.'}`
-    + `${widerDays(plan.days) ? ` After one pass of the keywords and one more round with yours, the date window grows to ${widerDays(plan.days)} days.` : ''}`);
+    + `${widerDays(plan.days) ? ` After one pass of the keywords and one more round with yours, the date window grows to ${widerDays(plan.days)} days.` : ''}`));
 }
 
 /**
@@ -2033,6 +2044,21 @@ function saveLastSearch(last, { groups = null } = {}) {
   if (groups) cur.facebookGroups = groups;
   cur.lastSearch = { ...last, at: new Date().toISOString() };
   writeJson(file, cur);
+}
+
+/** The desk's Llama line: an installed Ollama that is not running is started first (no download). */
+async function deskLlama(s, start = true) {
+  const st = await llamaStatus(s);
+  return start && st.status === 'not-running' && (await startInstalled(s)) ? llamaStatus(s) : st;
+}
+
+/**
+ * A line for the AI agent that runs this skill. With the local Llama as the AI, Llama answers it in
+ * this same process, so the line says so and carries no marker an AI agent would act on.
+ */
+export function agentLine(opts, line) {
+  if (!agentIsLlama(opts)) return line;
+  return line.replace(/^(\s*)(REVIEW NEEDED|KEYWORDS NEEDED|LEAD GOAL):/, (m, sp, k) => `${sp}For the local Llama (it answers this itself; nothing for you to do), ${k.toLowerCase()}:`);
 }
 
 /** `search`: the form in the window by default; `--no-form` runs straight from the options. */
@@ -2124,8 +2150,38 @@ async function searchWithForm(opts) {
     areaMode: last.areaMode === 'only' ? 'only' : 'first', areaSearch: !!last.areaSearch, fbGroups: null, fbDiscover: null, loginCheck: null, goalRoundPosts: GOAL_ROUND_POSTS,
     profile: profileOf(cfg), profileLimits: PROFILE_LIMITS, ideas: earlierIdeas(),
     login: {}, progress: {}, wall: null, skipped: [], message: '',
+    // who checks the leads and picks keywords: the user's AI agent, or the free Llama on this computer
+    ai: { choice: agentIsLlama(opts) ? 'llama' : 'agent', llama: { status: 'checking' }, setup: { status: 'idle' } },
   };
   const P = (id) => state.platforms.find((p) => p.id === id);
+  // the AI chosen in the form: the local Llama checks every search before the pages open
+  const useAi = (ai) => {
+    state.ai.choice = ai === 'llama' ? 'llama' : 'agent';
+    opts.agent = ai === 'llama' ? 'llama' : 'host';
+    if (ai === 'llama' && !opts['review-first']) { opts['review-first'] = true; opts._llamaReview = true; }
+    if (ai !== 'llama' && opts._llamaReview) { delete opts['review-first']; delete opts._llamaReview; }
+  };
+  const llamaS = () => loadSettings(opts);
+  const llamaStop = new AbortController(); // the form is cancelled or closed: a running setup stops (it resumes next time)
+  async function refreshLlama() {
+    state.ai.llama = await llamaSetupStatus(llamaS()).catch((e) => ({ status: 'error', reason: e.message }));
+    return state.ai.llama;
+  }
+  // the setup the user agreed to in the form's popup (or an installed Ollama that only needs starting)
+  async function runLlamaSetup() {
+    if (state.ai.setup.status === 'running') return;
+    state.ai.setup = { status: 'running', step: 'check', text: 'Checking this computer', pct: null };
+    console.log('LLAMA SETUP: the user chose the free local Llama as their AI; this tool downloads, installs and starts it (nothing for you to do; the form waits).');
+    const ok = await setupLlama(llamaS(), { job: state.ai.setup, signal: llamaStop.signal });
+    if (llamaStop.signal.aborted) return;
+    await refreshLlama();
+    // still chosen (the user may have gone back to their AI agent meanwhile): kept as their AI
+    if (ok && state.ai.choice === 'llama') {
+      const file = path.join(DIR, 'config.json'); const cur = readJson(file, {});
+      cur.agent = 'llama'; writeJson(file, cur);
+      useAi('llama');
+    }
+  }
   let resolveChoice; const choiceP = new Promise((r) => { resolveChoice = r; });
   let cancelled = false; const skipReq = new Set();
   let browser; let work; let formTab; const loginTabs = {};
@@ -2155,13 +2211,21 @@ async function searchWithForm(opts) {
       if (leadTarget && c.comments === false) return { error: 'The lead goal counts the leads in comments: tick "Also read the comments".' };
       const pr = checkProfile(c.profile || {});
       if (pr.error) return { error: pr.error };
+      const ai = c.ai === 'llama' ? 'llama' : 'agent';
+      if (ai === 'llama' && state.ai.llama.status !== 'ready' && state.ai.setup.status !== 'done') return { error: state.ai.setup.status === 'running' ? 'Your local Llama is still being set up; Start works when it is done.' : 'Your local Llama is not set up yet: choose it again to set it up, or choose your AI agent.' };
+      useAi(ai);
+      // the user goes on with their AI agent: a Llama download still running stops (it resumes another time)
+      if (ai === 'agent' && state.ai.setup.status === 'running') llamaStop.abort();
       state.phase = 'starting';
       resolveChoice({ search, web, notNow, keywords, days, pace: PACES[c.pace] ? c.pace : 'normal', groups, acceptRisk: !!c.acceptRisk, restart: !!c.restart, perPlatform: targetOf(n), idleMinutes: idleOf(m), comments: c.comments !== false, leadTarget, maxHours: maxHours || 4,
-        area, areaMode, areaSearch: !!c.areaSearch && !!area, startedAt: new Date().toISOString(), profile: pr.profile });
+        area, areaMode, areaSearch: !!c.areaSearch && !!area, startedAt: new Date().toISOString(), profile: pr.profile, ai });
       return { ok: true };
     },
     async onAction(a) {
       if (a?.type === 'cancel') { cancelled = true; resolveChoice(null); return; }
+      // the AI can be chosen while the logins are still being checked (it needs no browser)
+      if (a?.type === 'ai' && ['checking', 'choose'].includes(state.phase)) { useAi(a.ai); return; }
+      if (a?.type === 'llama-setup' && ['checking', 'choose'].includes(state.phase)) { useAi('llama'); runLlamaSetup(); return { ok: true }; }
       if (a?.type === 'skip' && SITES[a.platform]) { skipReq.add(a.platform); return; }
       if (a?.type === 'refresh' && browser && state.phase === 'choose') {
         if (state.loginCheck === 'checking') return;
@@ -2203,6 +2267,7 @@ async function searchWithForm(opts) {
     const brief = ideasBrief({ profile: pr.profile, keywords, area: String(a.area || '').slice(0, 120), platforms, requestId });
     writeJson(IDEAS_BRIEF(), brief);
     const since = Date.now();
+    if (agentIsLlama(opts) && state.ai.llama.status !== 'ready') return { error: 'Your local Llama is not ready yet. The quick ideas below work meanwhile.' };
     state.ideas = { status: 'waiting', requestId, at: new Date().toISOString(), list: state.ideas?.list || [] };
     if (agentIsLlama(opts)) {
       // the local Llama answers the same brief and writes the same file
@@ -2340,9 +2405,18 @@ async function searchWithForm(opts) {
     await formTab.bringToFront().catch(() => {});
     state.phase = 'choose';
     timer = setInterval(() => { if (state.phase === 'choose') refreshLogins().catch(() => {}); }, 8000);
-    const timeout = setTimeout(() => resolveChoice('timeout'), formMinutes * 60000);
+    // where the local Llama stands; an installed one that only needs starting is started at once
+    refreshLlama().then((l) => { if (state.ai.choice === 'llama' && l.status === 'not-running' && !l.downloadGb) runLlamaSetup(); }).catch(() => {});
+    // the form waits formMinutes, counted again from the end of a Llama setup (a long download)
+    let formUntil = Date.now() + formMinutes * 60000;
+    const timeout = setInterval(() => {
+      if (state.ai.setup.status === 'running') formUntil = Math.max(formUntil, Date.now() + formMinutes * 60000);
+      if (Date.now() > formUntil) resolveChoice('timeout');
+    }, 5000);
     const c = await choiceP;
-    clearTimeout(timeout); clearInterval(timer);
+    clearInterval(timeout); clearInterval(timer);
+    if (!c || c === 'timeout' || cancelled) llamaStop.abort();
+    if (c && c !== 'timeout') console.log(`AI: ${c.ai === 'llama' ? 'the free local Llama checks the leads and picks the keywords (no REVIEW NEEDED for you)' : 'your AI agent (you) checks the leads'}.`);
     if (c === 'timeout') {
       state.phase = 'cancelled'; state.message = `Nothing was chosen within ${formMinutes} minutes, so nothing was searched.`;
       console.log(`FORM NOT SUBMITTED: ${state.message} Run the search again when you're ready.`);
@@ -2367,6 +2441,7 @@ async function searchWithForm(opts) {
     {
       const file = path.join(DIR, 'config.json'); const cur = readJson(file, {});
       applyProfile(cur, c.profile); // what they promote: the checks, the drafts and the next form use it
+      if (c.ai === 'llama') cur.agent = 'llama'; else delete cur.agent; // the AI chosen: kept for the next search
       cur.platforms = [...new Set([...(cur.platforms || PLATFORMS), ...c.search, ...c.web])];
       cur.sources = { ...(cur.sources || {}) };
       cur.sources.browser = [...new Set([...(cur.sources.browser ?? BROWSER_DEFAULT), ...c.search])];
@@ -2753,7 +2828,7 @@ async function main() {
   const { pos, opts } = parseArgs(process.argv.slice(2));
   const cmd = pos[0];
   // the local Llama is the AI agent: it checks every search's posts and leads before the pages open
-  if (cmd === 'search' && agentIsLlama(opts)) opts['review-first'] = true;
+  if (cmd === 'search' && agentIsLlama(opts) && !opts['review-first']) { opts['review-first'] = true; opts._llamaReview = true; }
   if (cmd === 'plan') plan(opts);
   else if (cmd === 'check') await check(opts);
   else if (cmd === 'search') await search(opts);

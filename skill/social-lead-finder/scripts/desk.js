@@ -312,11 +312,12 @@ function syncChecks(){var s=sel();
   app.querySelectorAll('input[data-id]').forEach(function(c){c.checked=s.has(c.dataset.id);c.closest('.item').classList.toggle('sel',c.checked)});
   app.querySelectorAll('input[data-all]').forEach(function(c){var ids=c.dataset.all.split(',').filter(Boolean),n=ids.filter(function(i){return s.has(i)}).length;c.checked=!!ids.length&&n===ids.length;c.indeterminate=n>0&&n<ids.length});
   app.querySelectorAll('[data-badge]').forEach(function(b){b.innerHTML=badge(b.dataset.badge)})}
+var SETUP_ASK='Set up the free Llama AI on this computer?\n\nThis is a one-time download of up to about 7 GB: Ollama, the free program that runs Llama, and the Llama 3.1 model. On a typical home connection it takes 20 to 60 minutes.\n\nYou do not need to do anything: this tool downloads it, checks it, installs it just for you (no admin rights), starts it and tests it. This page says when Llama is ready.';
 function llamaLine(){var l=S.desk.llama||{},p=S.desk.pull;
-  if(p&&!p.done)return p.error?'<span class="note">Download stopped: '+esc(p.error)+'</span> <button data-a="llama-pull">Try again</button>':'<span class="note">Downloading '+esc(l.model||'the model')+'… '+(p.pct!=null?p.pct+'%':esc(p.status||''))+'</span>';
+  if(p&&!p.done)return p.error?'<span class="note">Download stopped: '+esc(p.error)+'</span> <button data-a="llama-pull">Try again</button>':'<span class="note">'+esc(p.status||'Setting up Llama')+'… '+(p.pct!=null?p.pct+'%':'')+' (you can keep working; the replies can be filled in when it is done)</span>';
   if(l.status==='ready')return '<span class="note">ready on this computer</span>';
   if(l.status==='no-model')return '<span class="note">needs a one-time download (about 4.9 GB)</span> <button data-a="llama-pull">Download '+esc(l.model||'')+'</button>';
-  if(l.status==='not-running')return '<span class="note">needs Ollama (free): <a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">get Ollama</a>, install it, then</span> <button data-a="llama-check">Look for Ollama again</button>'+(l.checkedAt?' <span class="note">not found at '+new Date(l.checkedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})+'</span>':'');
+  if(l.status==='not-running')return '<span class="note">needs a one-time setup (free)</span> <button data-a="llama-pull" data-ask="setup">Set up Llama for me</button>'
   return '<span class="note">checking…</span>'}
 function renderBar(){if(VIEW==='reply'){bar.hidden=true;return}
   var n=S.desk.selected.length,ai=S.desk.ai||'agent';bar.hidden=false;
@@ -369,12 +370,12 @@ function renderDraftButtons(d){var b=document.getElementById('drafts');if(!b)ret
   var f=document.getElementById('flags');if(f){var dr=(d.drafts||[]).filter(function(x){return t&&x.text===t.value})[0];f.innerHTML=dr&&dr.flags?dr.flags.map(function(z){return '<span>'+esc(z)+'</span>'}).join(''):''}}
 function count(){var t=document.getElementById('reply'),c=document.getElementById('count');if(!t||!c)return;var w=t.value.trim()?t.value.trim().split(/\s+/).length:0;var x=S.items[current()]||{},lim={x:280,tiktok:150}[x.platform];c.textContent=w+' words · '+t.value.length+' characters'+(lim?' (limit '+lim+')':'')}
 function wire(){
-  app.onclick=function(e){var a=e.target.closest('[data-a]');if(a){e.preventDefault();act({type:a.dataset.a});return}
+  app.onclick=function(e){var a=e.target.closest('[data-a]');if(a){e.preventDefault();if(a.dataset.ask&&!confirm(SETUP_ASK))return;act({type:a.dataset.a});return}
     var rs=e.target.closest('[data-restore]');if(rs){e.preventDefault();rs.disabled=true;act({type:'restore',id:rs.dataset.restore});return}
     var f=e.target.closest('[data-fold]');if(f){app.querySelectorAll('details.post').forEach(function(d){d.open=f.dataset.fold==='1'});return}
     var o=e.target.closest('[data-open]');if(o){open(o.dataset.open)}};
   app.onchange=function(e){var c=e.target;if(c.dataset.id)act({type:'select',ids:[c.dataset.id],on:c.checked});else if(c.dataset.all)act({type:'select',ids:c.dataset.all.split(','),on:c.checked})};
-  bar.onclick=function(e){var a=e.target.closest('[data-a]');if(a){e.preventDefault();act({type:a.dataset.a});return}
+  bar.onclick=function(e){var a=e.target.closest('[data-a]');if(a){e.preventDefault();if(a.dataset.ask&&!confirm(SETUP_ASK))return;act({type:a.dataset.a});return}
     var s=e.target.closest('[data-start]');if(!s)return;var mode=s.dataset.start==='manual'?'manual':(S.desk.ai||'agent');
     act({type:'start',mode:mode}).then(function(r){if(r&&r.ok)location.href='?t='+T+'&view=reply'})}}
 function render(){if(VIEW==='reply'){if(!built){built=true;renderReply()}else{renderList();renderEditor(false)}}
