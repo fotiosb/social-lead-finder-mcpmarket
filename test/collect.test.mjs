@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -63,4 +64,23 @@ test('quora-pages without URLs explains what to pass', async () => {
     assert.equal(r.status, 1);
     assert.match(r.stderr, /No Quora URLs|Puppeteer is not installed/);
   } finally { ws.cleanup(); }
+});
+
+test('saving a search never drops saved keywords the user did not see or remove', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'slf-kw-'));
+  const file = path.join(dir, 'config.json');
+  const saved = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  try {
+    // --keywords on the form, or --no-form's first five: the rest stay, after the ones searched
+    fs.writeFileSync(file, JSON.stringify({ keywords: saved }));
+    collect.saveLastSearch({ keywords: ['new one', 'b'], days: 30 }, { file, keep: saved });
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).keywords, ['new one', 'b', 'a', 'c', 'd', 'e', 'f', 'g']);
+    // the form with every saved keyword on show: a keyword removed there is gone
+    fs.writeFileSync(file, JSON.stringify({ keywords: saved }));
+    collect.saveLastSearch({ keywords: ['a', 'c'], days: 30 }, { file, keep: [] });
+    const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(cfg.keywords, ['a', 'c']);
+    assert.equal(cfg.maxAgeDays, 30);
+    assert.deepEqual(cfg.lastSearch.keywords, ['a', 'c']);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

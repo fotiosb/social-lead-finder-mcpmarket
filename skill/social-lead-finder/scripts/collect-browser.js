@@ -62,6 +62,7 @@ import { startForm } from './form.js';
 import { sourcesFor, BROWSER_RISKY, BROWSER_DEFAULT, pickPosts, platformName, PLATFORMS, applyInitOptions } from './setup.js';
 import { onTopic, tidyCounts, topicTerms, scoreItem, parseWhen, keywordHits, normaliseUrl, ASKS, asksFor, showsInterest } from './rank.js';
 import { makeRun, saveRun, loadRun, dropFromRun, runListing, writeReports, addWebResults, mergeRound, goalStatus, leadCount, markAsking, restoreInRun, restartGoal } from './review.js';
+import { remember, rememberReply } from './llama-coach.js';
 import { startDesk, deskItems, loadDesk, saveDesk, deskItem, mergeDrafts, findReplyBox, isDeskUrl, deskView, draftsNeededFile, ONE_LINE } from './desk.js';
 import { loadSettings, llamaStatus, draftWithLlama, systemPrompt, cleanReply, flagReply, ANGLES, PLATFORM_NOTES } from './draft.js';
 import { llamaReady, llamaReview, llamaKeywordStep, llamaIdeas } from './local-agent.js';
@@ -1668,14 +1669,20 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
       case 'mark': {
         const q = deskItem(desk, a.id);
         if (['posted', 'skipped', 'todo'].includes(a.status)) q.status = a.status;
-        if (a.status === 'posted') q.postedAt = new Date().toISOString();
+        if (a.status === 'posted') {
+          q.postedAt = new Date().toISOString();
+          const it = items.get(a.id); // the user answered it: a lead, and their reply a voice example
+          if (it) { learn([learnRow(it, true, 'user')]); try { rememberReply({ url: it.postId ? undefined : it.url, post: it.text, reply: q.text, platform: it.platform }); } catch { /* a bonus */ } }
+        }
         save(); return { ok: true };
       }
       case 'send': return sendReply(a.id, String(a.text ?? ''));
       case 'finish': desk.closed = true; setTimeout(() => finish('finished'), 1800); return { ok: true };
       case 'restore': { // the user brings back a post or lead that was dropped
         const ids = [].concat(a.id || []).map(String);
+        const before = run.droppedItems || {};
         try { run = saveRun(restoreInRun(run, ids)); } catch (e) { return { error: e.message }; }
+        learnRestored(before, ids);
         for (const [k, v] of deskItems(run)) if (!items.has(k)) items.set(k, v);
         publish(); writeReports(run);
         console.log(`Brought back by the user: ${ids.join(', ')}.`);
@@ -1687,7 +1694,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
 
   let pub; let itemsObj;
   function publish() {
-    pub = { at: run.at, review: run.review, lines: run.lines, commentsRead: run.commentsRead, commentsFound: run.commentsFound, dropped: run.dropped,
+    pub = { at: run.at, review: run.review, checkedBy: run.checkedBy, lines: run.lines, commentsRead: run.commentsRead, commentsFound: run.commentsFound, dropped: run.dropped,
       droppedItems: run.droppedItems, goalText: goalStatus(run)?.text || '', area: run.area || null,
       goalShort: (() => { const g = goalStatus(run); return g && !g.open && g.why !== 'reached' ? run.goal.maxHours || 4 : 0; })(), posts: run.posts, leads: run.leads };
     itemsObj = Object.fromEntries(items);
@@ -1751,7 +1758,9 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
 async function finishRun(result, skipped, opts, browser, goal = null, area = null) {
   const review = opts['review-first'] ? 'agent' : 'none';
   if (goal && !goal.plan) goal = { ...goal, plan: firstPlan(goal.search.days, result.jobs || [], goal.search.keywords) };
-  let run = saveRun(addWebResults(makeRun(result, { review, goal, area })).run);
+  let run = addWebResults(makeRun(result, { review, goal, area })).run;
+  if (review === 'agent' && agentIsLlama(opts)) run.checkedBy = 'llama'; // the pages name Llama, not "your AI agent"
+  run = saveRun(run);
   console.log(`Done: ${result.total} on-topic posts from ${names(result.searched) || 'no platform'}, ${run.leads.length} potential lead${run.leads.length === 1 ? '' : 's'} in their comments.${result.saved.length ? ` Saved ${result.saved.map((f) => path.basename(f)).join(', ')}.` : ''}`);
   skippedNote(skipped);
   console.log('');
@@ -1759,8 +1768,11 @@ async function finishRun(result, skipped, opts, browser, goal = null, area = nul
   if (review === 'agent') {
     browser?.disconnect(); // the window stays open for the pages
     printReviewContext();
-    console.log(agentLine(opts, 'REVIEW NEEDED: check every post (p..) and lead (c..) above against what the user promotes (above). Drop the ones that are not real leads for it'
-      + ' and open the pages: node scripts/collect-browser.js report --drop p3,c7 (or just `report` when all are fine).'));
+    // Llama with nothing to check: no question line (the host's line stays: it may add web results)
+    if (!(agentIsLlama(opts) && !run.goal && !run.posts.length && !run.leads.length)) {
+      console.log(agentLine(opts, 'REVIEW NEEDED: check every post (p..) and lead (c..) above against what the user promotes (above). Drop the ones that are not real leads for it'
+        + ' and open the pages: node scripts/collect-browser.js report --drop p3,c7 (or just `report` when all are fine).'));
+    }
     if (run.goal) {
       saveRun({ ...run, goal: { ...run.goal, awaiting: true } });
       console.log(agentLine(opts, `LEAD GOAL: ${run.goal.target} leads kept after your check (stop after ${run.goal.maxHours} hours). When fewer are kept, \`report --drop\` searches the next round`
@@ -1786,6 +1798,13 @@ async function finishRun(result, skipped, opts, browser, goal = null, area = nul
  * `report`: the last search run. --list [--json] shows it; --drop p3,c7 drops off-topic items
  * (remembered in off-topic.json); then the two pages open in the Social Lead Finder window.
  */
+/** Teaches the local Llama (llama-coach.js) from the AI agent's and the user's decisions; never stops a command. */
+function learn(rows) { try { remember(rows); } catch { /* learning is a bonus */ } }
+const learnRow = (it, lead, by) => ({ url: it.postId ? undefined : it.url, text: it.text, platform: it.platform, kind: it.postId ? 'comment' : 'post', lead, by });
+/** Dropped items brought back by the user: leads in the user's own words (area drops aside). */
+const learnRestored = (before, ids) => learn([...(before.posts || []), ...(before.leads || [])]
+  .filter((x) => ids.includes(x.id) && x.why !== 'area').map((x) => learnRow(x, true, 'user')));
+
 async function report(opts) {
   let run = loadRun();
   if (!run) throw new Error('No search run yet. Run collect-browser.js search first.');
@@ -1795,12 +1814,19 @@ async function report(opts) {
   const seen = (r) => ({ ...r, posts: r.posts.map(({ unchecked, ...p }) => p) });
   if (opts.list) { saveRun(seen(run)); return opts.json ? console.log(JSON.stringify(run, null, 2)) : runListing(run); }
   if (typeof opts.restore === 'string' && !opts.drafts) {
+    const before = run.droppedItems || {};
     run = restoreInRun(run, list(opts.restore));
+    learnRestored(before, list(opts.restore));
     console.log(`Brought back: ${run.restored.join(', ')}. Now ${run.posts.length} posts and ${run.leads.length} leads.`);
   }
   const drop = opts.drafts ? [] : list(typeof opts.drop === 'string' ? opts.drop : '');
+  // the AI agent's answer to its check: what it kept and dropped teaches the local Llama
+  if (run.pending && !agentIsLlama(opts) && !opts.drafts) {
+    const waiting = new Set([...(run.pending.posts || []), ...(run.pending.leads || [])]);
+    learn([...run.posts, ...run.leads].filter((x) => waiting.has(x.id)).map((x) => learnRow(x, !drop.includes(x.id), 'agent')));
+  }
   if (drop.length) {
-    run = dropFromRun(run, drop);
+    run = dropFromRun(run, drop, { remember: !agentIsLlama(opts) }); // Llama's drops: this run only
     console.log(`Dropped as off-topic: ${drop.join(', ')}. Now ${run.posts.length} posts and ${run.leads.length} leads.`);
   }
   // web search results the AI agent has not seen yet: it checks them before the pages open
@@ -1925,7 +1951,10 @@ export async function llamaDrive(need, opts, { review = llamaReview, keywordStep
       const kept = leadCount(run) - r.drop.filter((id) => /^c/.test(id) || run.posts.find((p) => p.id === id)?.asks).length;
       try {
         k = await keywordStep(s, { context: reviewContext(readConfig()), report: keywordReport(g.plan, goalKeywords(sg), sg.platforms), keywords: sg.keywords,
-          userKeywords: sg.userKeywords || [], kept: Math.max(0, kept), target: g.target, local: !!sg.area || localWords(`${readConfig().business?.description || ''} ${sg.keywords.join('. ')}`), area: sg.area || '' });
+          userKeywords: sg.userKeywords || [], kept: Math.max(0, kept), target: g.target,
+          // what real leads wrote (newest first, not the ones just dropped): keywords in their words
+          leadTexts: [...run.leads, ...run.posts.filter((p) => p.asks)].filter((x) => !r.drop.includes(x.id)).reverse().map((x) => x.text).filter(Boolean),
+          local: !!sg.area || localWords(`${readConfig().business?.description || ''} ${sg.keywords.join('. ')}`), area: sg.area || '' });
       } catch (e) { console.log(`Llama gave no keywords this time (${e.message.split('\n')[0]}).`); }
       console.log(`Llama keywords: ${k.add.length ? `adds ${k.add.join(', ')}` : 'adds none'}${k.first.length ? `; first: ${k.first.join(', ')}` : ''}${k.drop.length ? `; drops ${k.drop.join(', ')}` : ''}.`);
     }
@@ -2037,9 +2066,11 @@ export function firstChoice(p, { pre = [], skip = [], allowed = [], acceptRisk =
  * starts from them: lastSearch {platforms, notThisTime, keywords, days, pace, perPlatform, idleMinutes}. The
  * keywords also join the saved keywords (ranking uses those) and the days become maxAgeDays.
  */
-function saveLastSearch(last, { groups = null } = {}) {
-  const file = path.join(DIR, 'config.json'); const cur = readJson(file, {});
-  cur.keywords = [...new Set(last.keywords)]; // the form's list: keywords removed there are gone, new ones are kept
+export function saveLastSearch(last, { groups = null, keep = [], file = path.join(DIR, 'config.json') } = {}) {
+  const cur = readJson(file, {});
+  // the form's list: keywords removed there are gone, new ones are kept. `keep`: saved keywords that
+  // were not on show (a search with --keywords, or --no-form's first few), so not removed by anyone
+  cur.keywords = [...new Set([...last.keywords, ...(keep || [])])];
   cur.maxAgeDays = last.days;
   if (groups) cur.facebookGroups = groups;
   cur.lastSearch = { ...last, at: new Date().toISOString() };
@@ -2092,7 +2123,7 @@ async function search(opts) {
   const deadline = goal ? Date.parse(goal.startedAt) + goal.maxHours * 3600000 : 0;
 
   notice([...new Set(jobs.map((j) => j.p))], jobs.length, scrolls, pace, await windowNote(opts), { target, idleMin, comments: withComments });
-  saveLastSearch({ platforms, keywords, days, pace: paceName, perPlatform: target, idleMinutes: idleMin, comments: withComments });
+  saveLastSearch({ platforms, keywords, days, pace: paceName, perPlatform: target, idleMinutes: idleMin, comments: withComments }, { keep: cfg.keywords });
   const { browser, page } = await openWindow(opts, { quiet: true });
   const logins = await ensureLogins(browser, page, [...new Set(jobs.map((j) => j.p))], opts, pace);
   const skipped = [...logins.skipped];
@@ -2448,7 +2479,7 @@ async function searchWithForm(opts) {
       cur.sources.web = (cur.sources.web || []).filter((p) => !c.search.includes(p));
       writeJson(file, cur);
       saveLastSearch({ platforms: c.search, notThisTime: c.notNow, leadTarget: c.leadTarget, maxHours: c.maxHours, area: c.area, areaMode: c.areaMode, areaSearch: c.areaSearch, keywords: c.keywords, days: c.days, pace: c.pace, perPlatform: c.perPlatform, idleMinutes: c.idleMinutes, comments: c.comments },
-        { groups: c.search.includes('facebook') ? c.groups : null });
+        { groups: c.search.includes('facebook') ? c.groups : null, keep: list(opts.keywords).length ? cfg.keywords : [] });
       console.log('Saved these choices; the next search starts from them.');
     }
 

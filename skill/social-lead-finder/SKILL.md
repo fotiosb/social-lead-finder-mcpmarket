@@ -60,6 +60,7 @@ they read and write `./leadfinder/` there. Only `collect-browser.js` needs a pac
 | `draft.js` | local Llama only (optional) | `brief`/`save` for your drafts; `suggest`/`run` with Llama (the reply desk uses it too) |
 | `local-agent.js` | local Llama only (optional) | with `--agent llama`, the local model does the AI agent's checks and keyword steps (not run directly) |
 | `llama-setup.js` | GitHub (Ollama's releases) and Ollama on this computer, only after the user agrees | downloads, checks, installs and starts Ollama and the Llama model: `status`, `install --yes` |
+| `llama-coach.js` | none (Ollama on this computer for `eval`) | better questions for the local Llama: field brief, the user's own similar decisions as examples, posted replies as voice examples: `status`, `eval --file` |
 | `agentio.js` | none | reads the JSON files and answers an AI agent writes (not run directly) |
 | `review.js` | 127.0.0.1 only | review page (`--serve` saves marks live), `list`, `set` statuses |
 
@@ -519,6 +520,14 @@ OpenAI-compatible local server works; the default is Ollama at `http://localhost
 | 8 GB RAM or an older laptop | `llama3.2:3b` (faster; review drafts more carefully) |
 | 64 GB+ RAM or 48 GB+ of GPU memory | `llama3.3:70b` (best quality) |
 
+There is no free marketing fine-tune of Llama 3.1 8B worth using. The best-known general
+fine-tune, `ajindal/llama3.1-storm:8b`, judged leads worse than the stock model with this
+skill's questions (74% against 82% right on 76 labelled posts from three businesses), so the
+stock model stays the default. To compare models on the user's own posts, without any other AI:
+`node scripts/llama-coach.js eval --file labeled.json --models llama3.1:8b,<other> [--verbose]`
+(the file: `[{"name", "profile": {"business": {...}, "offerings": [...], "leadProfile"}, "items":
+[{"text", "platform", "lead": true|false}]}]`), then set `llm.model` to the winner.
+
 To use llama.cpp or LM Studio instead, set `llm.baseUrl` (this computer or the local network
 only). The stock model's drafts are good enough for most users. Fine-tuning is **optional** and
 this skill never does it or asks for it. If a user wants drafts that know their business even
@@ -540,10 +549,11 @@ waits as long as the setup runs):
    it against the release's SHA-256 list; a damaged download is never run,
 2. installs it for this user only, no admin rights (Windows: the official installer, silently;
    macOS: Ollama.app in ~/Applications; Linux: the official archive in ~/.local/share, which
-   needs `zstd`),
+   needs `zstd`; on Windows the installer also opens Ollama's own welcome window, which the user
+   may close: Ollama keeps running in the tray),
 3. starts it (http://localhost:11434, this computer only),
 4. downloads `llama3.1:8b` through Ollama,
-5. tests one answer, and saves Llama as the user's AI (`agent: "llama"` in config.json).
+5. tests one answer, and (from the form) saves Llama as the user's AI (`agent: "llama"` in config.json).
 Each step is skipped when already done; an installed Ollama that is not running is started
 without asking. The output shows `LLAMA SETUP: ...` lines (progress, every 10%), then
 `LLAMA SETUP DONE` or `LLAMA SETUP FAILED: <why>`: nothing for you to do but tell the user in one
@@ -557,9 +567,26 @@ Without the form: `node scripts/llama-setup.js status`, and `node scripts/llama-
 llama` (back with `--agent host`), or add `--agent llama` to `search` and `report`.
 
 What it does, and what it can't:
-- **Checks** every post and comment lead against what the user promotes, a few at a time, as
-  JSON (a lead or not; whether the post itself asks for something), then runs `report` with the
-  drops. An item it gives no clear answer for is kept, for the user to judge on the pages.
+- **Checks** every post and comment lead against what the user promotes, five at a time, as
+  JSON: who wrote it (a customer, a seller, people in the trade, other), what it is about (this
+  kind of product or service, a nearby kind, other) and whether the post itself asks for
+  something; then it runs `report` with the drops. A lead is a customer about this; a customer
+  about something else gets a second look on its own (a rival brand is the same kind of thing)
+  before it is dropped; an item with no clear answer is kept, for the user to
+  judge on the pages; a post with a "?" is never marked as not asking. Llama's drops are left out
+  of this run only: unlike the AI agent's, they are not remembered in `off-topic.json`, so a
+  wrong drop is not hidden for good.
+- **Coached questions** (`llama-coach.js`, all on this computer, no other AI): once per profile
+  Llama writes a short brief of the field (kinds of product, rivals, problems it solves), kept in
+  `leadfinder/llama-brief.json`; each check also shows it the user's own earlier decisions most
+  like the posts being judged (retrieved by word match), and examples of hard cases from other
+  fields (someone asking about a rival is a lead; another seller's advert is not).
+- **Learns** from the AI agent and the user, never from itself: when the AI agent runs the check
+  (`report` after `REVIEW NEEDED`), what it kept and dropped; when the user brings a dropped
+  post back (Restore), or marks a reply as posted, that post counts as a lead and the reply as
+  an example of their voice for later drafts. Kept in `leadfinder/llama-memory.json` (the newest
+  600 decisions and 120 replies); `node scripts/llama-coach.js status` shows what it has. So
+  using the AI agent for a few searches first makes a later switch to Llama better.
 - **Lead goal:** after every round it reads the keyword report and adds, reorders or drops
   keywords (never the user's own, no "near me" unless the user works locally), and the next round
   starts, until the goal, the hour limit, or nothing left to search.
@@ -567,7 +594,9 @@ What it does, and what it can't:
 - **No web search:** the Facebook group finder uses Facebook's own group search only, and the web
   search step for LinkedIn, X and Instagram (4b) is not done; search those in the browser or
   leave them out.
-- **Replies:** the reply desk offers Llama only (no "my own AI agent").
+- **Replies:** the reply desk offers Llama only (no "my own AI agent"). Its drafts follow the
+  user's posted replies to similar posts, never state facts about a brand the post does not state,
+  and a draft too long for its platform gets one "shorten it" pass.
 - If Ollama can't be reached (and is not installed, or does not start), the search stops at
   `LLAMA NOT READY` with everything saved; set it up (above), then
   `node scripts/collect-browser.js report --agent llama` goes on from the same step.

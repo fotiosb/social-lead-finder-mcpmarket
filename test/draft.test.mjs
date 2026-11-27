@@ -78,8 +78,8 @@ test('run: drafts candidates via the LLM endpoint and saves them', async () => {
     assert.match(chats[0].body.messages[0].content, /Products or services: botox; lip filler; microneedling/);
     assert.match(chats[0].body.messages[0].content, /Good leads: people considering cosmetic injections/);
     assert.equal(chats[0].body.messages[0].role, 'system');
-    assert.match(chats[0].body.messages[1].content, /Angle: Direct and practical/);
-    assert.match(chats[1].body.messages[1].content, /Angle: Warm and reassuring/);
+    assert.match(chats[0].body.messages[1].content, /Approach: answer the exact question first/);
+    assert.match(chats[1].body.messages[1].content, /Approach: briefly acknowledge their situation/);
 
     // second run without --redo drafts the next questions, not the same ones
     await run('draft.js', ['run', '--top', '1', '--candidates', '1', '--base-url', llm.url, '--model', 'llama3.2:3b'], { cwd: ws.dir });

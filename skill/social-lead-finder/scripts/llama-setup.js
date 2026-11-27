@@ -146,7 +146,7 @@ export async function download(url, file, { onProgress = () => {}, fetchImpl = f
       done += chunk.length;
       if (Date.now() - last > 500) { last = Date.now(); onProgress({ done, total }); }
     }
-  } finally { await new Promise((r) => out.end(r)); }
+  } finally { await new Promise((r) => { out.once('close', r); out.end(); }); } // closed, not only flushed: Windows will not run a file that is still open
   if (total && done < total) throw new Error(`The download of ${path.basename(file)} stopped early; it goes on from there next time.`);
   onProgress({ done, total: total || done });
   fs.renameSync(part, file);
@@ -174,7 +174,16 @@ export function startDetached(exe) {
 async function install(p, file, d) {
   if (p.kind === 'installer') {
     // the official Windows installer (Inno Setup), silently; it installs for this user only
-    try { await d.run(file, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-']); } catch (e) {
+    // a just-downloaded program can be busy for a few seconds (an antivirus scans it): try again
+    const run = async () => {
+      for (let i = 0; ; i++) {
+        try { return await d.run(file, ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-']); } catch (e) {
+          if (i >= 9 || !/EBUSY|EPERM|EACCES/.test(String(e.code || e.message || e))) throw e;
+          await new Promise((r) => setTimeout(r, d.busyWaitMs ?? 3000));
+        }
+      }
+    };
+    try { await run(); } catch (e) {
       throw new Error(`The Ollama installer did not finish (${String(e.message || e).split('\n')[0]}). Try again, or install Ollama yourself from ollama.com/download and press Try again.`);
     }
   } else if (p.kind === 'mac-app') {
@@ -250,8 +259,8 @@ export async function setupLlama(s, { job = {}, log = console.log, deps = {}, si
         fs.mkdirSync(dir, { recursive: true });
         for (const old of fs.readdirSync(root)) if (old !== ver) fs.rmSync(path.join(root, old), { recursive: true, force: true });
         const file = path.join(dir, p.asset);
-        set('download', `Downloading Ollama (about ${p.gb} GB)`, 0);
-        if (!fs.existsSync(file)) {
+        if (!fs.existsSync(file)) { // already here from a try that stopped after the download: no download line
+          set('download', `Downloading Ollama (about ${p.gb} GB)`, 0);
           await download(rel + p.asset, file, { fetchImpl: d.fetchImpl, signal, onProgress: ({ done, total }) => set('download', `Downloading Ollama (about ${p.gb} GB)`, total ? Math.min(99, Math.floor((100 * done) / total)) : null) });
         }
         if (signal?.aborted) throw new Error('stopped');

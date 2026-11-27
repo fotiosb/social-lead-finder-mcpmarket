@@ -107,6 +107,26 @@ test('sets up Llama on a computer without Ollama, step by step', async () => {
   } finally { srv.close(); }
 });
 
+test('an installer that is busy for a moment (an antivirus scanning it) is tried again', async () => {
+  const { srv, base } = await server();
+  try {
+    const { deps, calls } = fakeComputer(base);
+    const realRun = deps.run; let busy = 2;
+    deps.busyWaitMs = 1;
+    deps.run = async (cmd, args) => { if (busy-- > 0) { const e = new Error('spawn EBUSY'); e.code = 'EBUSY'; throw e; } return realRun(cmd, args); };
+    const job = {};
+    assert.equal(await setupLlama(S, { job, deps, log: null }), true, job.error);
+    assert.equal(calls.filter((c) => c.startsWith('run ')).length, 1);
+    // a real failure is not retried
+    const f = fakeComputer(base); f.deps.busyWaitMs = 1; let tries = 0;
+    f.deps.run = async () => { tries++; throw new Error('OllamaSetup.exe ended with code 5.'); };
+    const job2 = {};
+    assert.equal(await setupLlama(S, { job: job2, deps: f.deps, log: null }), false);
+    assert.equal(tries, 1);
+    assert.match(job2.error, /installer did not finish \(OllamaSetup.exe ended with code 5\.\)/);
+  } finally { srv.close(); }
+});
+
 test('a damaged download is not installed', async () => {
   const { srv, base } = await server({ sum: 'f'.repeat(64) });
   try {

@@ -11,9 +11,12 @@
 import { loadSettings, chat, check } from './draft.js';
 import { parseAgentJson } from './agentio.js';
 import { startInstalled } from './llama-setup.js';
+import { loadMemory, similarDecisions, coachedReviewPrompt, secondLookPrompt, readCoached, readSecondLook, isQuestion, fieldBrief } from './llama-coach.js';
 
 /** Items per question: small models judge a few at a time far better than a long list. */
 export const BATCH = 8;
+/** Coached questions are longer (a reason per item): fewer items each. */
+export const COACHED_BATCH = 5;
 const clip = (t, n) => { const s = String(t || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
 const toBool = (v) => (v === true || /^(true|yes|y|1)$/i.test(String(v ?? '').trim()) ? true
   : v === false || /^(false|no|n|0)$/i.test(String(v ?? '').trim()) ? false : null);
@@ -61,40 +64,66 @@ export function readReview(text, ids) {
 /**
  * Checks posts and comment leads in small batches. Returns the `report` options: {drop, asking,
  * notAsking} (ids), and how many got no clear answer (those are kept: the user judges them).
+ * Coached (llama-coach.js): the field brief, the user's own similar decisions and other fields'
+ * examples go into each question; Llama says who wrote each item (customer, seller, trade, other)
+ * and what it is about (this kind of thing, a nearby kind, other). A lead is a customer about this;
+ * a customer about something else gets a second look, alone, before it is dropped. A post with a
+ * "?" is never marked as not asking.
+ * `plain`: the first, uncoached question (yes/no per item), kept for comparisons (llama-coach.js eval).
  */
-export async function llamaReview(s, { context, posts = [], leads = [], postsById = {} }, { ask = chat, log = console.log } = {}) {
+export async function llamaReview(s, { context, posts = [], leads = [], postsById = {} }, { ask = chat, log = console.log, plain = false, memory = null, dir, briefCache = true, details = null } = {}) {
   const items = [
-    ...posts.map((p) => ({ id: p.id, where: `${p.platform} post`, text: p.text, isPost: true, had: !!p.asks })),
-    ...leads.map((l) => ({ id: l.id, where: `${l.platform} comment`, text: l.text, post: postsById[l.postId]?.text })),
+    ...posts.map((p) => ({ id: p.id, where: `${p.platform} post`, text: p.text, url: p.url, isPost: true, had: !!p.asks })),
+    ...leads.map((l) => ({ id: l.id, where: `${l.platform} comment`, text: l.text, url: l.url, post: postsById[l.postId]?.text })),
   ];
   const drop = []; const asking = []; const notAsking = []; let unclear = 0;
-  for (let i = 0; i < items.length; i += BATCH) {
-    const batch = items.slice(i, i + BATCH);
+  if (!items.length) return { drop, asking, notAsking, unclear };
+  const size = plain ? BATCH : COACHED_BATCH;
+  const brief = plain ? null : await fieldBrief(s, context, { ask, dir, cache: briefCache });
+  const mem = plain ? null : memory || loadMemory(dir);
+  if (details) details._brief = brief;
+  for (let i = 0; i < items.length; i += size) {
+    const batch = items.slice(i, i + size);
     const ids = batch.map((b) => b.id);
     const got = new Map();
+    const prompt = plain ? reviewPrompt(context, batch) : coachedReviewPrompt(context, batch, { brief, examples: similarDecisions(mem, batch) });
     for (let attempt = 0; attempt < 2 && [...got.values()].filter((v) => v.lead !== null).length < batch.length; attempt++) {
       let text = '';
       try {
-        text = await ask(s, [{ role: 'system', content: SYSTEM }, { role: 'user', content: reviewPrompt(context, batch) }], { temperature: 0.1, maxTokens: 80 + 40 * batch.length });
+        text = await ask(s, [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }], { temperature: plain ? 0.1 : 0, maxTokens: plain ? 80 + 40 * batch.length : 80 + 45 * batch.length, json: !plain });
       } catch (e) { log?.(`  Llama did not answer (${e.message.split('\n')[0]})${attempt ? '' : '; asking again'}`); continue; }
-      for (const [k, v] of readReview(text, ids)) if (!got.has(k) || got.get(k).lead === null) got.set(k, v);
+      for (const [k, v] of plain ? readReview(text, ids) : readCoached(text, ids)) if (!got.has(k) || got.get(k).lead === null) got.set(k, v);
     }
     for (const it of batch) {
       const r = got.get(it.id);
+      if (details) details[it.id] = { lead: r?.lead ?? null, who: r?.who || '', about: r?.about || '' };
       if (!r || r.lead === null) { unclear++; continue; } // no clear answer: kept, the user judges it on the pages
-      if (r.lead === false) { drop.push(it.id); continue; }
-      if (it.isPost && r.asks === true && !it.had) asking.push(it.id);
-      if (it.isPost && r.asks === false && it.had) notAsking.push(it.id);
+      if (r.lead === false) {
+        let out = true;
+        if (r.look) { // a customer about something else? a second look, alone: kept when it is the same kind after all
+          try {
+            out = readSecondLook(await ask(s, [{ role: 'system', content: SYSTEM }, { role: 'user', content: secondLookPrompt(context, it, { brief }) }], { temperature: 0, maxTokens: 40, json: true })) !== true;
+          } catch { out = false; }
+          if (details) details[it.id].second = out ? 'dropped' : 'kept';
+        }
+        if (out) { drop.push(it.id); continue; }
+      }
+      const q = !plain && isQuestion(it.text);
+      if (it.isPost && (r.asks === true || q) && !it.had) asking.push(it.id);
+      if (it.isPost && r.asks === false && !q && it.had) notAsking.push(it.id);
     }
-    log?.(`  Llama checked ${Math.min(i + BATCH, items.length)} of ${items.length}`);
+    log?.(`  Llama checked ${Math.min(i + size, items.length)} of ${items.length}`);
   }
   return { drop, asking, notAsking, unclear };
 }
 
 // ------------------------------------------------------------ the keywords ----
-export function keywordPrompt({ context, report = [], keywords = [], kept = 0, target = 0, local = false, area = '' }) {
+export function keywordPrompt({ context, report = [], keywords = [], kept = 0, target = 0, local = false, area = '', brief = null, leadTexts = [] }) {
   return `${context}
-
+${brief?.field ? `The field: ${brief.field}.${brief.related?.length ? ` Words of this field: ${brief.related.join(', ')}.` : ''}
+` : ''}${leadTexts.length ? `Posts by possible leads found so far (their own words: new keywords should sound like these):
+${leadTexts.slice(0, 6).map((t) => `- "${clip(t, 160)}"`).join('\n')}
+` : ''}
 A search for posts by people who could become leads is running, keyword after keyword, on social media and Q&A sites. So far ${kept} of the ${target} leads wanted were found. What each keyword found (new posts per platform):
 ${report.join('\n') || '  (nothing yet)'}
 
@@ -127,8 +156,9 @@ export function readKeywordStep(text, { keywords = [], userKeywords = [], local 
   return { add: add.slice(0, 10), first, drop };
 }
 
-export async function llamaKeywordStep(s, args, { ask = chat } = {}) {
-  const text = await ask(s, [{ role: 'system', content: SYSTEM }, { role: 'user', content: keywordPrompt(args) }], { temperature: 0.4, maxTokens: 500 });
+export async function llamaKeywordStep(s, args, { ask = chat, dir } = {}) {
+  const brief = args.brief === undefined ? await fieldBrief(s, args.context, { ask, dir }) : args.brief;
+  const text = await ask(s, [{ role: 'system', content: SYSTEM }, { role: 'user', content: keywordPrompt({ ...args, brief }) }], { temperature: 0.4, maxTokens: 500, json: true });
   return readKeywordStep(text, args);
 }
 

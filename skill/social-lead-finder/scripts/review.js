@@ -171,11 +171,11 @@ ul{list-style:none;margin:0;padding:0}.item{background:var(--card);border:1px so
 <h1>${escHtml(meta.title || 'Search results')}</h1>
 <p class="sub">${escHtml(String(meta.generated || new Date().toISOString()).replace('T', ' ').slice(0, 16))} UTC · ${total} post${total === 1 ? '' : 's'} found, off-topic ones already dropped. Click a post to open it in a new tab. Nothing is posted automatically.</p>
 <p class="sub">These are the raw finds, before ranking. Your AI agent ranks them next and drafts replies for the best ones.</p>
-${meta.lines?.length ? `<div class="lines"><p><b>What the search found${meta.review === 'agent' ? ", before your AI agent's check" : ''}:</b></p>${meta.lines.map((l) => `<p>${escHtml(l)}</p>`).join('')}${meta.dropped ? `<p><b>Shown here:</b> ${meta.shown} post${meta.shown === 1 ? '' : 's'}; your AI agent dropped ${meta.dropped} that were not really about your business.</p>` : ''}</div>` : ''}
+${meta.lines?.length ? `<div class="lines"><p><b>What the search found${meta.review === 'agent' ? `, before ${meta.checkedBy === 'llama' ? "Llama's" : "your AI agent's"} check` : ''}:</b></p>${meta.lines.map((l) => `<p>${escHtml(l)}</p>`).join('')}${meta.dropped ? `<p><b>Shown here:</b> ${meta.shown} post${meta.shown === 1 ? '' : 's'}; ${meta.checkedBy === 'llama' ? 'Llama' : 'your AI agent'} dropped ${meta.dropped} that were not really about your business.</p>` : ''}</div>` : ''}
 ${total ? `<div class="bar"><input id="q" type="search" placeholder="Filter by words…" aria-label="Filter by words"><select id="p" aria-label="Platform"><option value="">All platforms</option>${groups.map(([p]) => `<option value="${escHtml(p)}">${escHtml(LABELS[p] || p)}</option>`).join('')}</select></div>` : ''}
 ${meta.goal ? `<p class="sub"><b>${escHtml(meta.goal)}</b></p>` : ''}
 ${groups.map(([p, items]) => `<section data-p="${escHtml(p)}"><h2>${escHtml(LABELS[p] || p)} · ${items.length}</h2><ul>${items.map((it) => card(p, it)).join('')}</ul></section>`).join('\n')}
-${meta.droppedItems?.length ? `<details class="dropped"><summary>Left out: ${meta.droppedItems.length} post${meta.droppedItems.length === 1 ? '' : 's'} (${Object.entries(meta.droppedItems.reduce((o, it) => ({ ...o, [it.platform]: (o[it.platform] || 0) + 1 }), {})).map(([p, k]) => `${LABELS[p] || p} ${k}`).join(', ')})</summary><p class="sub">Dropped by your AI agent as not real leads for what you promote (off-topic, too far away, or ads and posts by other sellers), or not naming your area when you asked for posts from there only. Shown here so you can see what was left out.</p>${Object.entries(meta.droppedItems.reduce((o, it) => ({ ...o, [it.platform]: [...(o[it.platform] || []), it] }), {})).map(([p, items]) => `<h2>${escHtml(LABELS[p] || p)} · ${items.length} dropped</h2><ul>${items.map((it) => card(p, it)).join('')}</ul>`).join('')}</details>` : ''}
+${meta.droppedItems?.length ? `<details class="dropped"><summary>Left out: ${meta.droppedItems.length} post${meta.droppedItems.length === 1 ? '' : 's'} (${Object.entries(meta.droppedItems.reduce((o, it) => ({ ...o, [it.platform]: (o[it.platform] || 0) + 1 }), {})).map(([p, k]) => `${LABELS[p] || p} ${k}`).join(', ')})</summary><p class="sub">Dropped by ${meta.checkedBy === 'llama' ? 'Llama' : 'your AI agent'} as not real leads for what you promote (off-topic, too far away, or ads and posts by other sellers), or not naming your area when you asked for posts from there only. Shown here so you can see what was left out.</p>${Object.entries(meta.droppedItems.reduce((o, it) => ({ ...o, [it.platform]: [...(o[it.platform] || []), it] }), {})).map(([p, items]) => `<h2>${escHtml(LABELS[p] || p)} · ${items.length} dropped</h2><ul>${items.map((it) => card(p, it)).join('')}</ul>`).join('')}</details>` : ''}
 <p class="empty" id="none"${total ? ' hidden' : ''}>${total ? 'No post matches the filter.' : 'Nothing was found this time.'}</p>
 </div><script>
 const q=document.getElementById('q'),p=document.getElementById('p');
@@ -370,7 +370,8 @@ export const loadRun = () => readJson(RUN_FILE(), null);
  * Drops the posts and leads the agent judged off-topic (ids like p3, c7; a dropped post takes its
  * leads with it), and remembers them in off-topic.json so rank.js never brings them back.
  */
-export function dropFromRun(run, ids) {
+/** `remember`: false for the local Llama's drops: left out of this run only, never hidden for good (it can be wrong). */
+export function dropFromRun(run, ids, { remember = true } = {}) {
   const want = new Set(ids.map((x) => String(x).trim()).filter(Boolean));
   const unknown = [...want].filter((id) => !run.posts.some((p) => p.id === id) && !run.leads.some((l) => l.id === id));
   if (unknown.length) throw new Error(`Unknown id(s): ${unknown.join(', ')} (see report --list)`);
@@ -380,7 +381,7 @@ export function dropFromRun(run, ids) {
   const urlOf = (id) => run.posts.find((p) => p.id === id)?.url;
   off.posts = [...new Set([...(off.posts || []), ...postsOut.map((p) => normaliseUrl(p.url)).filter(Boolean)])];
   off.comments = [...new Set([...(off.comments || []), ...leadsOut.filter((l) => !postsOut.some((p) => p.id === l.postId)).map((l) => offTopicKey(urlOf(l.postId), l.text))])];
-  writeJson(OFF_TOPIC_FILE(), off);
+  if (remember) writeJson(OFF_TOPIC_FILE(), off);
   return { ...run, posts: run.posts.filter((p) => !want.has(p.id)), leads: run.leads.filter((l) => !leadsOut.includes(l)),
     dropped: { posts: [...run.dropped.posts, ...postsOut.map((p) => p.id)], leads: [...run.dropped.leads, ...leadsOut.map((l) => l.id)] },
     droppedItems: { posts: [...(run.droppedItems?.posts || []), ...postsOut.map((p) => ({ ...p, why: 'agent' }))],
@@ -488,7 +489,7 @@ export function writeReports(run) {
   for (const p of run.posts) (found[p.platform] ||= []).push(p);
   const results = path.join(DIR, 'results.html');
   const leads = path.join(DIR, 'leads.html');
-  fs.writeFileSync(results, resultsHtml(found, { generated: run.at, lines: run.lines, title: run.title, review: run.review, dropped: run.dropped?.posts?.length || 0, shown: run.posts.length,
+  fs.writeFileSync(results, resultsHtml(found, { generated: run.at, lines: run.lines, title: run.title, review: run.review, checkedBy: run.checkedBy, dropped: run.dropped?.posts?.length || 0, shown: run.posts.length,
     droppedItems: run.droppedItems?.posts || [], goal: goalStatus(run)?.text || '' }));
   fs.writeFileSync(leads, leadsHtml(run));
   return { results, leads };

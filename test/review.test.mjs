@@ -316,3 +316,12 @@ test('search again: the goal gets a new time window and counts rounds afresh', (
   assert.equal(again.goal.roundBase, 12);
   assert.throws(() => review.restartGoal(review.makeRun(RESULT)), /no lead goal/);
 });
+
+test('the results page names Llama when Llama checked the run', () => {
+  const meta = { lines: ['Quora: 5 of 5 posts'], review: 'agent', dropped: 2, shown: 3, droppedItems: [] };
+  const byLlama = review.resultsHtml([], { ...meta, checkedBy: 'llama' });
+  assert.match(byLlama, /before Llama's check/);
+  assert.match(byLlama, /Llama dropped 2/);
+  assert.doesNotMatch(byLlama, /your AI agent/);
+  assert.match(review.resultsHtml([], meta), /your AI agent dropped 2/);
+});

@@ -19,6 +19,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadMemory, similarReplies } from './llama-coach.js';
 
 const isMain = () => !!process.argv[1] && path.resolve(fileURLToPath(import.meta.url)).toLowerCase() === path.resolve(process.argv[1]).toLowerCase();
 const DIR = path.resolve('leadfinder');
@@ -31,7 +32,7 @@ const DEFAULT_LLM = { baseUrl: 'http://localhost:11434/v1', model: 'llama3.1:8b'
 // Where the reply will appear, and the hard limits there.
 export const PLATFORM_NOTES = {
   facebook: 'Facebook group reply: friendly and conversational, like a helpful group member.',
-  quora: 'Quora answer: start with the direct answer, then explain; a little more depth is welcome.',
+  quora: 'Quora answer: the first sentence answers the question itself (no heading or label), then explain; a little more depth is welcome.',
   reddit: 'Reddit comment: plain, candid and specific. Redditors dislike marketing: no promotion, no sales tone, no sign-off.',
   linkedin: 'LinkedIn comment: professional and concise, practical insight a knowledgeable peer would share.',
   x: 'X (Twitter) reply: at most 270 characters in total, one or two short sentences.',
@@ -77,12 +78,12 @@ function context(s) {
   ].filter(Boolean).join('\n');
 }
 
-export function systemPrompt(s) {
+export function systemPrompt(s, { voice = [] } = {}) {
   const { business, reply } = s;
   const disclosure = (reply.disclosure || '').replace('{name}', business.name || 'a company in this field');
   const mention = reply.mentionBusiness === 'soft' && business.name
     ? `You may mention ${business.name} at most once, only at the end and only if it genuinely helps, and if you do you must include this disclosure: "${disclosure}"`
-    : 'Do not mention any business, brand, product or company by name, and do not invite people to message you.';
+    : 'Do not mention any business, brand, product or company by name, do not hint at or pitch what is promoted (no "a system being developed by..." or "solutions like ours"), and do not invite people to message you. Just help.';
   return [
     'You draft replies to questions people post in online communities and social networks (Facebook groups, Quora, Reddit, LinkedIn, X, Instagram and TikTok). A person who promotes what is described below reviews every draft and posts it under their own name.',
     context(s) || 'What is promoted: products or services in this field, by someone experienced in it.',
@@ -90,6 +91,8 @@ export function systemPrompt(s) {
     '- Answer the actual question first, accurately and in plain language. Be genuinely useful even if the reader never becomes a customer.',
     `- Tone: ${reply.tone}. Write in ${reply.language}. Keep it under ${reply.maxWords} words.`,
     '- Never invent personal experiences, customer stories, statistics, prices or results.',
+    '- Do not state features, prices, ratings or facts about a specific product, brand or company unless the post itself states them: you may be wrong. Say what to look for or check instead.',
+    '- The description of what is promoted (above) is about that offer only. Never give its features to another product or brand the post asks about.',
     '- If the topic touches health, medicine, law, money, taxes or safety: give general information only, never diagnose or promise outcomes, mention real risks or caveats, and recommend a qualified professional for their specific situation.',
     `- ${mention}`,
     reply.allowLinks ? '- Include a link only if it is essential.' : '- Do not include links or URLs.',
@@ -97,6 +100,7 @@ export function systemPrompt(s) {
     '- Follow the platform note in each request: length and style differ by platform.',
     '- Output only the reply text: no preamble, no quotation marks, no sign-off name.',
     ...(list(reply.examples).length ? ['Examples of how they write (match the voice, never copy the content):', ...list(reply.examples).slice(0, 5).map((e) => `- """${String(e).slice(0, 600)}"""`)] : []),
+    ...(voice.length ? ['Replies they posted before to similar posts (match the voice and approach, never copy the content):', ...voice.map((v) => `- To "${String(v.post).slice(0, 200)}" they wrote: """${String(v.reply).slice(0, 600)}"""`)] : []),
   ].join('\n');
 }
 
@@ -107,7 +111,7 @@ export function userPrompt(item, angle) {
     ? `Comment${by} on ${place}, under a post${item.parentAuthor ? ` by @${item.parentAuthor}` : ''}.\nThe post: """${String(item.parentText || '').slice(0, 600)}"""\nThe comment:`
     : `Post on ${place}${by}:`;
   const note = PLATFORM_NOTES[item.platform] ? `\nPlatform note: ${PLATFORM_NOTES[item.platform]}` : '';
-  return `${head}\n"""\n${item.text.slice(0, 3000)}\n"""\n\nWrite one reply.${note}\nAngle: ${angle}`;
+  return `${head}\n"""\n${item.text.slice(0, 3000)}\n"""\n\nWrite one reply.${note}\nApproach: ${String(angle).replace(/^[^:]{1,40}:\s*/, '')}`; // without the angle's name: small models copy it in as a label
 }
 
 export function suggestPrompt(s) {
@@ -147,8 +151,45 @@ export function cleanReply(s) {
   let t = String(s || '').replace(/<\|[^|>]+\|>/g, '').trim();
   t = t.replace(/^(here(?:'s| is)|sure|certainly|okay|ok)\b[^\n]{0,80}:\s*\n+/i, '');
   t = t.replace(/^(reply|answer|response)\s*:\s*/i, '');
+  // labels copied in from the instructions ("Direct answer:", "Approach:"), wherever they appear
+  t = t.replace(/(^|[\n.!?]\s*)\**(?:direct answer|approach|angle|platform note)\**\s*:\s*\**\s*(\S)/gi, (m, pre, c) => pre + c.toUpperCase());
   if (/^["“].*["”]$/s.test(t)) t = t.slice(1, -1).trim();
   return t.trim();
+}
+
+/** What to ask for when a draft breaks a rule (flagReply): one repair pass fixes them all at once. */
+function repairs(flags, s, item) {
+  const out = [];
+  const limit = CHAR_LIMITS[item.platform];
+  if (flags.some((f) => /^(long|too long)/.test(f))) out.push(`Make it shorter: ${limit ? `under ${limit - 10} characters in all` : `under ${s.reply.maxWords} words`}.`);
+  if (flags.some((f) => /^mentions the business/.test(f))) {
+    out.push(s.reply.mentionBusiness === 'soft' && s.business?.name
+      ? `If it names ${s.business.name}, add this disclosure: "${(s.reply.disclosure || '').replace('{name}', s.business.name)}".`
+      : `Do not name ${s.business?.name || 'the business'} or recommend it: keep only the useful, neutral advice.`);
+  }
+  if (flags.includes('contains a link')) out.push('Remove every link and web address.');
+  if (flags.includes('mentions AI')) out.push('Do not mention being an AI or a language model.');
+  return out;
+}
+
+/**
+ * One Llama draft: the reply, cleaned and checked; a draft that breaks a rule (too long for its
+ * place, names the business when it must not, a link, "as an AI") gets one repair pass, kept when
+ * it breaks fewer rules. `voice`: replies the user posted to similar posts (llama-coach.js).
+ */
+export async function llamaDraft(s, item, angle, { voice = [], ask = chat } = {}) {
+  const sys = systemPrompt(s, { voice });
+  let text = cleanReply(await ask(s, [{ role: 'system', content: sys }, { role: 'user', content: userPrompt(item, angle) }]));
+  let flags = flagReply(text, s, item);
+  const fix = repairs(flags, s, item);
+  if (text && fix.length) {
+    try {
+      const better = cleanReply(await ask(s, [{ role: 'system', content: sys }, { role: 'user', content: `Rewrite this reply. ${fix.join(' ')} Keep its meaning and voice. Output only the reply.\n\n"""\n${text}\n"""` }], { temperature: 0.3 }));
+      const f2 = flagReply(better, s, item);
+      if (better && f2.length < flags.length) { text = better; flags = f2; }
+    } catch { /* the first one stays, flagged */ }
+  }
+  return { text, flags };
 }
 
 export function flagReply(text, { business, reply }, item = {}) {
@@ -179,14 +220,18 @@ export function localOnly(baseUrl) {
   return baseUrl;
 }
 
-export async function chat(s, messages, { temperature = 0.7, maxTokens = 600 } = {}) {
+const noJsonMode = new Set(); // servers that refused JSON mode once: asked without it from then on
+/** One answer. `json`: the server's JSON mode (Ollama, llama.cpp, LM Studio), so the answer parses. */
+export async function chat(s, messages, { temperature = 0.7, maxTokens = 600, json = false } = {}) {
   localOnly(s.llm.baseUrl);
+  const useJson = json && !noJsonMode.has(s.llm.baseUrl);
   const res = await fetch(`${s.llm.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ model: s.llm.model, messages, temperature, max_tokens: maxTokens, stream: false }),
+    body: JSON.stringify({ model: s.llm.model, messages, temperature, max_tokens: maxTokens, stream: false, ...(useJson ? { response_format: { type: 'json_object' } } : {}) }),
     signal: AbortSignal.timeout(s.llm.timeoutSec * 1000),
   });
+  if (!res.ok && useJson && res.status >= 400 && res.status < 500) { noJsonMode.add(s.llm.baseUrl); return chat(s, messages, { temperature, maxTokens }); }
   if (!res.ok) throw new Error(`LLM server returned ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const data = await res.json();
   return data.choices?.[0]?.message?.content ?? '';
@@ -258,14 +303,18 @@ export async function pullModel(s, onProgress = () => {}, { signal } = {}) {
 }
 
 /** One reply's drafts from the local Llama: `n` candidates, one per angle. */
-export async function draftWithLlama(s, item, n = s.reply.candidates) {
-  const sys = systemPrompt(s);
+export async function draftWithLlama(s, item, n = s.reply.candidates, { ask = chat, memory = null } = {}) {
+  const voice = voiceFor(item, memory);
   const out = [];
   for (let k = 0; k < Math.max(1, Math.min(n, ANGLES.length)); k++) {
-    const text = cleanReply(await chat(s, [{ role: 'system', content: sys }, { role: 'user', content: userPrompt(item, ANGLES[k]) }]));
-    if (text) out.push({ text, angle: ANGLES[k].split(':')[0], model: s.llm.model, flags: flagReply(text, s, item) });
+    const { text, flags } = await llamaDraft(s, item, ANGLES[k], { voice, ask });
+    if (text) out.push({ text, angle: ANGLES[k].split(':')[0], model: s.llm.model, flags });
   }
   return out;
+}
+/** Up to 2 replies the user posted to posts like this one (never a failure: none then). */
+function voiceFor(item, memory) {
+  try { return similarReplies(memory || loadMemory(DIR), `${item.text} ${item.parentText || ''}`, 2); } catch { return []; }
 }
 
 async function ready(s) {
@@ -323,17 +372,17 @@ async function run(opts) {
   if (!(await ready(s))) return;
   const items = selectItems(queue, s, opts);
   if (!items.length) return console.log('Nothing to draft (all relevant questions already have drafts; use --redo or --ids).');
-  const sys = systemPrompt(s);
   const n = Math.max(1, Math.min(s.reply.candidates, ANGLES.length));
   console.log(`Drafting ${n} candidate(s) for ${items.length} question(s) with ${s.llm.model} at ${s.llm.baseUrl}`);
   let done = 0;
   for (const item of items) {
     const drafts = [];
+    const voice = voiceFor(item);
     for (let k = 0; k < n; k++) {
       const t0 = Date.now();
       try {
-        const text = cleanReply(await chat(s, [{ role: 'system', content: sys }, { role: 'user', content: userPrompt(item, ANGLES[k]) }]));
-        drafts.push({ text, angle: ANGLES[k].split(':')[0], model: s.llm.model, flags: flagReply(text, s, item), createdAt: new Date().toISOString() });
+        const { text, flags } = await llamaDraft(s, item, ANGLES[k], { voice });
+        drafts.push({ text, angle: ANGLES[k].split(':')[0], model: s.llm.model, flags, createdAt: new Date().toISOString() });
         console.log(`  ${item.id} #${k + 1}: ${text.split(/\s+/).length} words in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
       } catch (e) {
         console.error(`  ${item.id} #${k + 1}: failed - ${e.message}`);

@@ -111,30 +111,76 @@ test('the done page without the AI agent\'s check: the next round starts by itse
 // --------------------------------------------------------------- the local Llama
 const CONTEXT = 'WHAT THE USER PROMOTES: a low-cost endpoint protection system';
 
-test('Llama check: verdicts are read per id; unclear or missing answers keep the item; asking marks are corrected', async () => {
+const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'coach-'));
+const BRIEF_ASK = /You describe fields/;
+
+test('Llama check: who wrote it and what about; a customer about something else gets a second look; unclear answers keep the item; asking marks follow "?"', async () => {
   const posts = [{ id: 'p1', platform: 'quora', text: 'Which antivirus is best for a small office?' }, { id: 'p2', platform: 'quora', text: 'Endpoint the movie review' },
-    { id: 'p3', platform: 'facebook', text: 'Our new EDR is on sale, DM me', asks: true }, { id: 'p4', platform: 'facebook', text: 'Anyone used Bitdefender?' }];
+    { id: 'p3', platform: 'facebook', text: 'Our new EDR is on sale, DM me', asks: true }, { id: 'p4', platform: 'facebook', text: 'Anyone used Bitdefender?' },
+    { id: 'p5', platform: 'quora', text: 'Is antiviral medicine safe in pregnancy?' }, { id: 'p6', platform: 'quora', text: 'Finally set up EDR on all our laptops', asks: true }];
   const leads = [{ id: 'c1', platform: 'quora', postId: 'p1', text: 'Same question here, any cheap option?' }];
-  const asked = [];
-  const ask = async (s, messages) => {
-    asked.push(messages[1].content);
-    if (asked.length === 1) return '```json\n{"items": [{"id": "p1", "lead": true, "asks": true}, {"id": "p2", "lead": false}, {"id": "p3", "lead": true, "asks": "no"}, {"id": "p4", "lead": "maybe"}, {"id": "c1", "lead": "yes"}, {"id": "p99", "lead": false}]}\n```';
+  const asked = []; const opts = [];
+  const ask = async (s, messages, o) => {
+    asked.push(messages[1].content); opts.push(o);
+    if (BRIEF_ASK.test(messages[0].content)) return '{"field": "endpoint security software", "related": ["antivirus", "Bitdefender", "ransomware"]}';
+    if (/same kind of product/.test(messages[1].content) && !/^Items:/m.test(messages[1].content)) return /Bitdefender\?/.test(messages[1].content) ? '{"same": true}' : '{"same": false}';
+    if (asked.filter((a) => /^Items:/m.test(a)).length === 1) {
+      return '```json\n{"items": [{"id": "p1", "who": "customer", "about": "this", "asks": true}, {"id": "p2", "who": "other", "about": "other"}, {"id": "p3", "who": "seller", "about": "this", "asks": "no"},'
+        + ' {"id": "p4", "who": "Customer", "about": "nearby", "asks": false}, {"id": "p5", "who": "customer", "about": "other"}, {"id": "c1", "who": "maybe"}, {"id": "p99", "who": "other", "about": "other"}]}\n```';
+    }
+    if (asked.filter((a) => /^Items:/m.test(a)).length === 3) return '{"items": [{"id": "p6", "who": "customer", "about": "this", "asks": false}]}';
     return '{"items": []}';
   };
-  const r = await la.llamaReview({}, { context: CONTEXT, posts, leads, postsById: { p1: posts[0] } }, { ask, log: null });
-  assert.deepEqual(r, { drop: ['p2'], asking: ['p1'], notAsking: ['p3'], unclear: 1 });
-  assert.equal(asked.length, 2, 'asked again once for the unclear one');
-  assert.match(asked[0], /WHAT THE USER PROMOTES: a low-cost endpoint protection system/);
-  assert.match(asked[0], /\[c1\] quora comment: Same question here[\s\S]*a comment under this post: Which antivirus/);
+  const dir = tmpDir();
+  try {
+    const r = await la.llamaReview({ llm: { model: 'm' } }, { context: CONTEXT, posts, leads, postsById: { p1: posts[0] } }, { ask, log: null, dir });
+    assert.deepEqual(r, { drop: ['p2', 'p3', 'p5'], asking: ['p1', 'p4'], notAsking: ['p6'], unclear: 1 }, 'p4 names a rival: kept after the second look; it asks ("?")');
+    const review = asked.filter((a) => /^Items:/m.test(a));
+    assert.equal(review.length, 3, 'two batches (five, then two); the second asked again once for its unclear ones');
+    assert.equal(asked.filter((a) => /same kind of product/.test(a) && !/^Items:/m.test(a)).length, 2, 'a second look for each customer about something else');
+    assert.match(review[0], /WHAT THE USER PROMOTES: a low-cost endpoint protection system/);
+    assert.match(review[0], /The field: endpoint security software\. Also part of it: antivirus, Bitdefender, ransomware\./);
+    assert.match(review[0], /Asking about another brand or provider still counts: they are choosing/);
+    assert.match(review[0], /Examples from other fields:\n- \(promoted: a home cleaning service\)/);
+    assert.match(review[1], /\[c1\] quora comment: Same question here[\s\S]*a comment under this post: Which antivirus/);
+    assert.ok(opts.filter(Boolean).every((o) => o.json === true), 'JSON mode for every question');
+    assert.ok(fs.existsSync(path.join(dir, 'llama-brief.json')), 'the field brief is kept');
+    // the next check reuses the brief: no new brief question
+    asked.length = 0;
+    await la.llamaReview({ llm: { model: 'm' } }, { context: CONTEXT, posts: [posts[0]] }, { ask: async (s, m) => { asked.push(m[0].content); return '{"items": [{"id": "p1", "who": "customer", "about": "this"}]}'; }, log: null, dir });
+    assert.ok(!asked.some((a) => BRIEF_ASK.test(a)));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Llama check: the user\'s own similar decisions go into the question as examples', async () => {
+  const dir = tmpDir();
+  try {
+    const coach = await import(pathToFileURL(path.join(SCRIPTS, 'llama-coach.js')).href);
+    coach.remember([
+      { url: 'https://q.com/norton', text: 'Is Norton antivirus worth paying for?', platform: 'quora', lead: true, by: 'agent' },
+      { url: 'https://q.com/flu', text: 'Are antiviral pills safe for flu?', platform: 'quora', lead: false, by: 'user' },
+      { url: 'https://q.com/cake', text: 'Best chocolate cake recipe', platform: 'quora', lead: false, by: 'agent' },
+    ], { dir });
+    let prompt = '';
+    const ask = async (s, m) => { if (/Items:/.test(m[1].content)) prompt = m[1].content; return '{"items": [{"id": "p1", "fit": 3}]}'; };
+    await la.llamaReview({ llm: { model: 'm' } }, { context: CONTEXT, posts: [{ id: 'p1', platform: 'quora', text: 'Is McAfee antivirus worth it?', url: 'https://q.com/mcafee' }] }, { ask, log: null, dir });
+    assert.match(prompt, /Earlier decisions for this user[\s\S]*"Is Norton antivirus worth paying for\?" -> a lead \(kept\)/);
+    assert.doesNotMatch(prompt, /chocolate cake/, 'only similar ones');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('Llama check: the items go in batches small models can judge', async () => {
   const posts = Array.from({ length: 19 }, (_, i) => ({ id: `p${i + 1}`, platform: 'quora', text: `question ${i + 1}` }));
-  const sizes = [];
-  const ask = async (s, m) => { const ids = [...m[1].content.matchAll(/^\[(p\d+)\]/gm)].map((x) => x[1]); sizes.push(ids.length); return JSON.stringify({ items: ids.map((id) => ({ id, lead: true, asks: false })) }); };
-  const r = await la.llamaReview({}, { context: CONTEXT, posts }, { ask, log: null });
-  assert.deepEqual(sizes, [8, 8, 3]);
-  assert.deepEqual(r.drop, []);
+  for (const [plain, want] of [[false, [5, 5, 5, 4]], [true, [8, 8, 3]]]) {
+    const sizes = [];
+    const ask = async (s, m) => { const ids = [...m[1].content.matchAll(/^\[(p\d+)\]/gm)].map((x) => x[1]); if (ids.length) sizes.push(ids.length); return JSON.stringify({ items: ids.map((id) => ({ id, lead: true, fit: 2, asks: false })) }); };
+    const dir = tmpDir();
+    try {
+      const r = await la.llamaReview({ llm: { model: 'm' } }, { context: CONTEXT, posts }, { ask, log: null, plain, dir });
+      assert.deepEqual(sizes, want);
+      assert.deepEqual(r.drop, []);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
 });
 
 test('Llama keywords: new ones only, no "near me" for a business that is not local, the user\'s own never dropped', () => {
@@ -177,25 +223,38 @@ test('Llama as the agent: it checks what is waiting, answers with report options
   } finally { process.chdir(cwd); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('Llama over HTTP: an OpenAI-compatible server on this computer (like Ollama) answers the check', async () => {
-  const seen = [];
+test('Llama over HTTP: an OpenAI-compatible server on this computer (like Ollama) answers the check, in JSON mode when it can', async () => {
+  const seen = []; let refuseJson = false;
   const server = http.createServer((req, res) => {
     let body = ''; req.on('data', (d) => { body += d; });
     req.on('end', () => {
       if (req.url === '/v1/models') { res.end(JSON.stringify({ data: [{ id: 'llama3.1:8b' }] })); return; }
       const msg = JSON.parse(body); seen.push(msg);
-      const ids = [...msg.messages[1].content.matchAll(/^\[(p\d+)\]/gm)].map((x) => x[1]);
-      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items: ids.map((id) => ({ id, lead: id !== 'p2', asks: false })) }) } }] }));
+      if (refuseJson && msg.response_format) { res.statusCode = 400; res.end('{"error": "response_format is not supported"}'); return; }
+      const content = msg.messages[1].content;
+      const ids = [...content.matchAll(/^\[(p\d+)\]/gm)].map((x) => x[1]);
+      const answer = { items: ids.map((id) => ({ id, who: id === 'p2' ? 'seller' : 'customer', about: 'this', asks: false })) };
+      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }));
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const dir = tmpDir();
   try {
     const s = { llm: { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, model: 'llama3.1:8b', timeoutSec: 10 } };
     assert.equal((await la.llamaReady(s)).ok, true);
-    const r = await la.llamaReview(s, { context: CONTEXT, posts: [{ id: 'p1', platform: 'quora', text: 'a' }, { id: 'p2', platform: 'quora', text: 'b' }] }, { log: null });
+    const posts = [{ id: 'p1', platform: 'quora', text: 'a' }, { id: 'p2', platform: 'quora', text: 'b' }];
+    let r = await la.llamaReview(s, { context: CONTEXT, posts }, { log: null, dir });
     assert.deepEqual(r.drop, ['p2']);
-    assert.equal(seen[0].model, 'llama3.1:8b');
-    assert.equal(seen[0].temperature, 0.1, 'a check wants steady answers');
-    await assert.rejects(la.llamaReview({ llm: { baseUrl: 'https://api.example.com/v1', model: 'x', timeoutSec: 5 } }, { context: CONTEXT, posts: [{ id: 'p1', platform: 'quora', text: 'a' }] }, { log: null }).then((x) => { if (x.unclear) throw new Error('not local'); }), /not local/, 'a server on the internet is refused: the item stays unchecked');
-  } finally { server.close(); }
+    const check = seen.find((m) => /Items:/.test(m.messages[1].content));
+    assert.equal(check.model, 'llama3.1:8b');
+    assert.equal(check.temperature, 0, 'a check wants steady answers');
+    assert.deepEqual(check.response_format, { type: 'json_object' });
+    // a server without JSON mode: asked again without it, and from then on
+    refuseJson = true; seen.length = 0;
+    const s2 = { llm: { ...s.llm, baseUrl: s.llm.baseUrl.replace('127.0.0.1', 'localhost') } };
+    r = await la.llamaReview(s2, { context: CONTEXT, posts }, { log: null, dir });
+    assert.deepEqual(r.drop, ['p2']);
+    assert.equal(seen.filter((m) => m.response_format).length, 1, 'refused once, then never sent again');
+    await assert.rejects(la.llamaReview({ llm: { baseUrl: 'https://api.example.com/v1', model: 'x', timeoutSec: 5 } }, { context: CONTEXT, posts: [{ id: 'p1', platform: 'quora', text: 'a' }] }, { log: null, dir }).then((x) => { if (x.unclear) throw new Error('not local'); }), /not local/, 'a server on the internet is refused: the item stays unchecked');
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
