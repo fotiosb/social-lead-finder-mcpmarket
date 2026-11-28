@@ -530,11 +530,9 @@ tool needs it. The user can talk to the model in a terminal with `node scripts/l
 There is no free marketing fine-tune of Llama 3.1 8B worth using. The best-known general
 fine-tune, `ajindal/llama3.1-storm:8b`, judged leads worse than the stock model with this
 skill's questions (74% against 82% right on 76 labelled posts from three businesses), so the
-stock model stays the default. `qwen3:8b` (another free 8B model, with its "thinking" turned off,
-which the tool does for any such model) was tested with the same coached questions on 347
-labelled posts it had never been tuned on (303 from 18 kinds of business, 44 real posts): it got
-81% right against 84% for `llama3.1:8b`, kept fewer real leads (92% against 94%) and was as fast,
-so `llama3.1:8b` is the default. To compare models on the user's own posts, without any other AI:
+stock model stays the default. With the coached questions, `llama3.1:8b` got 84% right and kept
+94% of the real leads on 347 labelled posts it had never been tuned on (303 from 18 kinds of
+business, 44 real posts), better than the other free 8B model tried. To compare models on the user's own posts, without any other AI:
 `node scripts/llama-coach.js eval --file labeled.json --models llama3.1:8b,<other> [--verbose]`
 (the file: `[{"name", "profile": {"business": {...}, "offerings": [...], "leadProfile"}, "items":
 [{"text", "platform", "lead": true|false}]}]`), then set `llm.model` to the winner.
