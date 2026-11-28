@@ -141,7 +141,7 @@ test('Llama check: who wrote it and what about; a customer about something else 
     assert.match(review[0], /WHAT THE USER PROMOTES: a low-cost endpoint protection system/);
     assert.match(review[0], /The field: endpoint security software\. Also part of it: antivirus, Bitdefender, ransomware\./);
     assert.match(review[0], /Asking about another brand or provider still counts: they are choosing/);
-    assert.match(review[0], /Examples from other fields:\n- \(promoted: a home cleaning service\)/);
+    assert.match(review[0], /Examples from other businesses, judged the same way:\n- \(promoted: [^)]+\) "[^"]+" -> who (customer|seller|trade|other), about (this|nearby|other): /);
     assert.match(review[1], /\[c1\] quora comment: Same question here[\s\S]*a comment under this post: Which antivirus/);
     assert.ok(opts.filter(Boolean).every((o) => o.json === true), 'JSON mode for every question');
     assert.ok(fs.existsSync(path.join(dir, 'llama-brief.json')), 'the field brief is kept');

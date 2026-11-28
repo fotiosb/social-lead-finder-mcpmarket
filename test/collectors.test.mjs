@@ -80,15 +80,15 @@ test('hasLogin: the platform session cookie, on its own domain, not expired', ()
 
 test('searchUrl: each platform, with its date filter', () => {
   const now = Date.parse('2026-11-16T12:00:00Z');
-  assert.equal(cb.searchUrl('reddit', 'kitchen fitter', 7), 'https://www.reddit.com/search/?q=kitchen%20fitter&type=posts&sort=new&t=week');
-  assert.equal(cb.searchUrl('quora', 'kitchen cost', 400), 'https://www.quora.com/search?q=kitchen%20cost&type=question');
-  assert.equal(cb.searchUrl('facebook', 'fitter', 7, { group: 'https://www.facebook.com/groups/leedshomes/' }), 'https://www.facebook.com/groups/leedshomes/search/?q=fitter');
-  assert.equal(cb.searchUrl('facebook', 'fitter'), 'https://www.facebook.com/search/posts/?q=fitter');
-  assert.equal(cb.searchUrl('x', 'kitchen fitter', 8, { now }), 'https://x.com/search?q=kitchen%20fitter%20since%3A2026-11-08&src=typed_query&f=live');
-  assert.equal(cb.searchUrl('instagram', 'KitchenRenovation'), 'https://www.instagram.com/explore/tags/kitchenrenovation/');
-  assert.equal(cb.searchUrl('instagram', 'new kitchen'), 'https://www.instagram.com/explore/search/keyword/?q=new%20kitchen');
-  assert.equal(cb.searchUrl('linkedin', 'office kitchen', 7), 'https://www.linkedin.com/search/results/content/?keywords=office%20kitchen&sortBy=%22date_posted%22&datePosted=%22past-week%22');
-  assert.equal(cb.searchUrl('tiktok', 'kitchen renovation'), 'https://www.tiktok.com/search/video?q=kitchen%20renovation');
+  assert.equal(cb.searchUrl('reddit', 'bluetooth adapter', 7), 'https://www.reddit.com/search/?q=bluetooth%20adapter&type=posts&sort=new&t=week');
+  assert.equal(cb.searchUrl('quora', 'adapter price', 400), 'https://www.quora.com/search?q=adapter%20price&type=question');
+  assert.equal(cb.searchUrl('facebook', 'dongle', 7, { group: 'https://www.facebook.com/groups/leedsgamers/' }), 'https://www.facebook.com/groups/leedsgamers/search/?q=dongle');
+  assert.equal(cb.searchUrl('facebook', 'dongle'), 'https://www.facebook.com/search/posts/?q=dongle');
+  assert.equal(cb.searchUrl('x', 'bluetooth adapter', 8, { now }), 'https://x.com/search?q=bluetooth%20adapter%20since%3A2026-11-08&src=typed_query&f=live');
+  assert.equal(cb.searchUrl('instagram', 'DeskSetup'), 'https://www.instagram.com/explore/tags/desksetup/');
+  assert.equal(cb.searchUrl('instagram', 'new dongle'), 'https://www.instagram.com/explore/search/keyword/?q=new%20dongle');
+  assert.equal(cb.searchUrl('linkedin', 'office bluetooth', 7), 'https://www.linkedin.com/search/results/content/?keywords=office%20bluetooth&sortBy=%22date_posted%22&datePosted=%22past-week%22');
+  assert.equal(cb.searchUrl('tiktok', 'desk setup'), 'https://www.tiktok.com/search/video?q=desk%20setup');
 });
 
 test('planPlatforms: X, Instagram and LinkedIn only with the user\'s OK', () => {
@@ -139,26 +139,26 @@ test('mergeItems: page data and page text for the same post become one record', 
 
 // -------------------------------------------------------- platforms' own data ----
 const TIKTOK_SEARCH = { item_list: [
-  { id: '7400000000000000001', desc: 'our kitchen before and after #kitchenrenovation', createTime: 1794700000, author: { uniqueId: 'homewithmaya', nickname: 'Maya' }, stats: { commentCount: 41, playCount: 120000 } },
+  { id: '7400000000000000001', desc: 'our desk setup before and after #desksetup', createTime: 1794700000, author: { uniqueId: 'homewithmaya', nickname: 'Maya' }, stats: { commentCount: 41, playCount: 120000 } },
   { id: '7400000000000000002', desc: 'no author' },
 ] };
-const TIKTOK_COMMENTS = { comments: [{ cid: '1', text: 'how much did the whole kitchen cost??', create_time: 1794710000, user: { unique_id: 'dani_k', nickname: 'Dani' }, reply_comment_total: 0 }, { cid: '2', text: '' }], total: 2 };
-const IG_TAG = { data: { top: { sections: [{ layout_content: { medias: [{ media: { code: 'Cx1AbCdEfG', taken_at: 1794600000, caption: { text: 'Shaker kitchen reveal' }, user: { username: 'oak_and_tile' }, comment_count: 18, play_count: null } }] } }] } } };
-const IG_COMMENTS = { comments: [{ pk: '991', text: 'Which worktop is that and how long did fitting take?', created_at: 1794650000, user: { username: 'lena.r' }, child_comment_count: 1 }] };
+const TIKTOK_COMMENTS = { comments: [{ cid: '1', text: 'how much did the whole setup cost??', create_time: 1794710000, user: { unique_id: 'dani_k', nickname: 'Dani' }, reply_comment_total: 0 }, { cid: '2', text: '' }], total: 2 };
+const IG_TAG = { data: { top: { sections: [{ layout_content: { medias: [{ media: { code: 'Cx1AbCdEfG', taken_at: 1794600000, caption: { text: 'Clean desk setup reveal' }, user: { username: 'oak_and_tile' }, comment_count: 18, play_count: null } }] } }] } } };
+const IG_COMMENTS = { comments: [{ pk: '991', text: 'Which adapter is that and how long did pairing take?', created_at: 1794650000, user: { username: 'lena.r' }, child_comment_count: 1 }] };
 const X_SEARCH = { data: { search_by_raw_query: { search_timeline: { timeline: { instructions: [{ entries: [{ content: { itemContent: { tweet_results: { result: {
-  rest_id: '1857000000000000001', legacy: { full_text: 'is a handleless kitchen worth the extra cost?', created_at: 'Sat Nov 15 10:00:00 +0000 2026', reply_count: 0 },
+  rest_id: '1857000000000000001', legacy: { full_text: 'is a bluetooth 5.4 adapter worth the extra cost?', created_at: 'Sat Nov 15 10:00:00 +0000 2026', reply_count: 0 },
   core: { user_results: { result: { core: { screen_name: 'jo_builds' } } } }, views: { count: '230' } } } } } }] }] } } } } };
 
 test('page data readers: TikTok search and comments, Instagram media and comments, X search', () => {
   assert.deepEqual(cb.tiktokFromJson(TIKTOK_SEARCH), [{ platform: 'tiktok', url: 'https://www.tiktok.com/@homewithmaya/video/7400000000000000001',
-    text: 'our kitchen before and after #kitchenrenovation', author: 'homewithmaya', comments: 41, views: 120000, postedAt: 1794700000 }]);
-  assert.deepEqual(cb.tiktokCommentsFromJson(TIKTOK_COMMENTS), [{ id: '1', text: 'how much did the whole kitchen cost??', author: 'dani_k', postedAt: 1794710000, comments: 0 }]);
+    text: 'our desk setup before and after #desksetup', author: 'homewithmaya', comments: 41, views: 120000, postedAt: 1794700000 }]);
+  assert.deepEqual(cb.tiktokCommentsFromJson(TIKTOK_COMMENTS), [{ id: '1', text: 'how much did the whole setup cost??', author: 'dani_k', postedAt: 1794710000, comments: 0 }]);
   const ig = cb.instagramFromJson(IG_TAG);
   assert.equal(ig.length, 1);
   assert.equal(ig[0].url, 'https://www.instagram.com/p/Cx1AbCdEfG/');
   assert.equal(ig[0].comments, 18);
   assert.equal(cb.instagramCommentsFromJson(IG_COMMENTS)[0].author, 'lena.r');
-  assert.deepEqual(cb.tweetsFromJson(X_SEARCH), [{ platform: 'x', url: 'https://x.com/jo_builds/status/1857000000000000001', text: 'is a handleless kitchen worth the extra cost?',
+  assert.deepEqual(cb.tweetsFromJson(X_SEARCH), [{ platform: 'x', url: 'https://x.com/jo_builds/status/1857000000000000001', text: 'is a bluetooth 5.4 adapter worth the extra cost?',
     author: 'jo_builds', comments: 0, views: 230, postedAt: 'Sat Nov 15 10:00:00 +0000 2026' }]);
 });
 
@@ -167,15 +167,15 @@ const skipNoBrowser = { skip: !exe && 'no Chrome/Edge' };
 
 test('extractReddit: one record per post card, subreddit, author, comments, time', skipNoBrowser, async () => {
   const html = `<html><body><main>
-    <div class="card"><a href="/r/HomeImprovement/comments/abc123/first_kitchen_renovation/">First kitchen renovation - fit it myself or pay a fitter?</a>
+    <div class="card"><a href="/r/buildapc/comments/abc123/first_pc_build/">First PC build - add bluetooth myself or pay a shop?</a>
       <a href="/user/handy_dan/">u/handy_dan</a><faceplate-timeago ts="2026-11-15T10:00:00.000Z">20 hr. ago</faceplate-timeago>
-      <a href="/r/HomeImprovement/comments/abc123/first_kitchen_renovation/">3 comments</a></div>
-    <div class="card"><a href="/r/DIYUK/comments/def456/kitchen_quotes/">Are kitchen quotes always this different?</a><span>12 comments</span></div>
-    <a href="/r/DIYUK/">r/DIYUK</a></main></body></html>`;
-  const items = await inPage('https://www.reddit.com/search/?q=kitchen', html, cb.extractReddit);
+      <a href="/r/buildapc/comments/abc123/first_pc_build/">3 comments</a></div>
+    <div class="card"><a href="/r/pcmasterrace/comments/def456/adapter_prices/">Are adapter prices always this different?</a><span>12 comments</span></div>
+    <a href="/r/pcmasterrace/">r/pcmasterrace</a></main></body></html>`;
+  const items = await inPage('https://www.reddit.com/search/?q=bluetooth', html, cb.extractReddit);
   assert.equal(items.length, 2, JSON.stringify(items));
-  assert.deepEqual(items[0], { platform: 'reddit', url: 'https://www.reddit.com/r/HomeImprovement/comments/abc123/', text: 'First kitchen renovation - fit it myself or pay a fitter?',
-    group: 'r/HomeImprovement', author: 'handy_dan', comments: '3', postedAt: '2026-11-15T10:00:00.000Z' });
+  assert.deepEqual(items[0], { platform: 'reddit', url: 'https://www.reddit.com/r/buildapc/comments/abc123/', text: 'First PC build - add bluetooth myself or pay a shop?',
+    group: 'r/buildapc', author: 'handy_dan', comments: '3', postedAt: '2026-11-15T10:00:00.000Z' });
   assert.equal(items[1].comments, '12');
 });
 
@@ -183,11 +183,11 @@ test('extractX: tweets with text, author, replies, views and time', skipNoBrowse
   const html = `<html><body>
     <article data-testid="tweet"><div data-testid="User-Name"><a href="/jo_builds">Jo</a></div>
       <a href="/jo_builds/status/1857000000000000001"><time datetime="2026-11-15T10:00:00.000Z">9h</time></a>
-      <div data-testid="tweetText">is a handleless kitchen worth the extra cost?</div>
+      <div data-testid="tweetText">is a bluetooth 5.4 adapter worth the extra cost?</div>
       <button data-testid="reply" aria-label="2 Replies. Reply"></button><a href="/jo_builds/status/1857000000000000001/analytics" aria-label="230 views"></a></article>
     <article><a href="/x/status/1">no text</a></article></body></html>`;
-  const items = await inPage('https://x.com/search?q=kitchen', html, cb.extractX);
-  assert.deepEqual(items, [{ platform: 'x', url: 'https://x.com/jo_builds/status/1857000000000000001', text: 'is a handleless kitchen worth the extra cost?',
+  const items = await inPage('https://x.com/search?q=bluetooth', html, cb.extractX);
+  assert.deepEqual(items, [{ platform: 'x', url: 'https://x.com/jo_builds/status/1857000000000000001', text: 'is a bluetooth 5.4 adapter worth the extra cost?',
     author: 'jo_builds', comments: '2', views: '230', postedAt: '2026-11-15T10:00:00.000Z' }]);
 });
 
@@ -197,49 +197,49 @@ test('extractLinkedIn: posts by activity id, author, company link, comments, age
       <span class="update-components-actor__title"><span aria-hidden="true">Priya Shah</span></span>
       <a class="update-components-actor__meta-link" href="https://www.linkedin.com/in/priya-shah?mini=1">Priya</a>
       <span class="update-components-actor__sub-description">1d • Edited</span>
-      <div class="update-components-text">Looking for recommendations: we are converting our office break room into a proper kitchen in Leeds.</div>
+      <div class="update-components-text">Looking for recommendations: we are adding Bluetooth to all the office PCs in Leeds.</div>
       <span>2 comments</span></div>
     <div data-urn="urn:li:activity:7260000000000000002"><div class="update-components-text">too short</div></div></body></html>`;
-  const items = await inPage('https://www.linkedin.com/search/results/content/?keywords=kitchen', html, cb.extractLinkedIn);
+  const items = await inPage('https://www.linkedin.com/search/results/content/?keywords=bluetooth', html, cb.extractLinkedIn);
   assert.deepEqual(items, [{ platform: 'linkedin', url: 'https://www.linkedin.com/feed/update/urn:li:activity:7260000000000000001/',
-    text: 'Looking for recommendations: we are converting our office break room into a proper kitchen in Leeds.', author: 'Priya Shah',
+    text: 'Looking for recommendations: we are adding Bluetooth to all the office PCs in Leeds.', author: 'Priya Shah',
     authorUrl: 'https://www.linkedin.com/in/priya-shah', comments: '2', postedAt: '1d' }]);
 });
 
 test('extractTikTok, extractInstagram and extractTikTokComments', skipNoBrowser, async () => {
-  const tt = await inPage('https://www.tiktok.com/search/video?q=kitchen', `<html><body>
-    <div data-e2e="search_video-item"><a href="https://www.tiktok.com/@homewithmaya/video/7400000000000000001"><img alt="kitchen reveal"></a>
-      <div data-e2e="search-card-video-caption">our kitchen before and after #kitchenrenovation</div><strong data-e2e="video-views">120K</strong></div></body></html>`, cb.extractTikTok);
-  assert.deepEqual(tt, [{ platform: 'tiktok', url: 'https://www.tiktok.com/@homewithmaya/video/7400000000000000001', text: 'our kitchen before and after #kitchenrenovation', author: 'homewithmaya', comments: null, views: '120K' }]);
-  const ig = await inPage('https://www.instagram.com/explore/tags/kitchen/', `<html><body><a href="/p/Cx1AbCdEfG/"><img alt="Shaker kitchen reveal"></a><a href="/reel/Cy2/"><img alt="x"></a></body></html>`, cb.extractInstagram);
+  const tt = await inPage('https://www.tiktok.com/search/video?q=bluetooth', `<html><body>
+    <div data-e2e="search_video-item"><a href="https://www.tiktok.com/@homewithmaya/video/7400000000000000001"><img alt="desk setup reveal"></a>
+      <div data-e2e="search-card-video-caption">our desk setup before and after #desksetup</div><strong data-e2e="video-views">120K</strong></div></body></html>`, cb.extractTikTok);
+  assert.deepEqual(tt, [{ platform: 'tiktok', url: 'https://www.tiktok.com/@homewithmaya/video/7400000000000000001', text: 'our desk setup before and after #desksetup', author: 'homewithmaya', comments: null, views: '120K' }]);
+  const ig = await inPage('https://www.instagram.com/explore/tags/bluetooth/', `<html><body><a href="/p/Cx1AbCdEfG/"><img alt="Clean desk setup reveal"></a><a href="/reel/Cy2/"><img alt="x"></a></body></html>`, cb.extractInstagram);
   assert.equal(ig.length, 2);
   assert.equal(ig[1].url, 'https://www.instagram.com/p/Cy2/');
-  const tc = await inPage('https://www.tiktok.com/@homewithmaya/video/1', `<html><body><div><span data-e2e="comment-username-1">Dani</span><p data-e2e="comment-level-1">how much did the whole kitchen cost??</p></div></body></html>`, cb.extractTikTokComments);
-  assert.deepEqual(tc, [{ id: 'Dani:how much did the whole kitchen cost??', text: 'how much did the whole kitchen cost??', author: 'Dani' }]);
+  const tc = await inPage('https://www.tiktok.com/@homewithmaya/video/1', `<html><body><div><span data-e2e="comment-username-1">Dani</span><p data-e2e="comment-level-1">how much did the whole setup cost??</p></div></body></html>`, cb.extractTikTokComments);
+  assert.deepEqual(tc, [{ id: 'Dani:how much did the whole setup cost??', text: 'how much did the whole setup cost??', author: 'Dani' }]);
 });
 
 test('comment readers: Reddit, Quora answers, Facebook and LinkedIn comments on a post page', skipNoBrowser, async () => {
-  const rd = await inPage('https://www.reddit.com/r/DIYUK/comments/abc/kitchen/', `<html><body>
-    <shreddit-comment thingid="t1_a" author="sam" depth="0"><div slot="comment"><p>Who fitted yours? Need a kitchen fitter in Leeds</p></div>
+  const rd = await inPage('https://www.reddit.com/r/pcmasterrace/comments/abc/bluetooth/', `<html><body>
+    <shreddit-comment thingid="t1_a" author="sam" depth="0"><div slot="comment"><p>Which one did you get? Need a bluetooth adapter in Leeds</p></div>
       <shreddit-comment thingid="t1_b" author="[deleted]" depth="1"><div slot="comment"><p>Try the council list</p></div></shreddit-comment></shreddit-comment>
     <shreddit-comment thingid="t1_c" author="x" depth="0"><div slot="comment"></div></shreddit-comment></body></html>`, cb.extractRedditComments);
   assert.deepEqual(rd.map((c) => [c.id, c.author, c.depth]), [['t1_a', 'sam', 0], ['t1_b', null, 1]]);
-  assert.match(rd[0].text, /^Who fitted yours\?/);
+  assert.match(rd[0].text, /^Which one did you get\?/);
   assert.ok(!rd[0].text.includes('council'), 'a reply is not part of its parent');
-  const qa = await inPage('https://www.quora.com/How-much-is-a-new-kitchen', `<html><body>
-    <div class="dom_annotate_question_answer_item_0"><a href="/profile/Sam-Lee">Sam Lee</a><a href="/How-much-is-a-new-kitchen/answer/Sam-Lee">Answered</a>
-      <div class="spacing_log_answer_content">Around 8k for ours, does anyone know a fitter in York?</div><span>3 comments</span></div></body></html>`, cb.extractQuoraAnswers);
+  const qa = await inPage('https://www.quora.com/How-much-is-a-bluetooth-adapter', `<html><body>
+    <div class="dom_annotate_question_answer_item_0"><a href="/profile/Sam-Lee">Sam Lee</a><a href="/How-much-is-a-bluetooth-adapter/answer/Sam-Lee">Answered</a>
+      <div class="spacing_log_answer_content">Around 15 quid for ours, does anyone know a shop in York?</div><span>3 comments</span></div></body></html>`, cb.extractQuoraAnswers);
   assert.equal(qa.length, 1);
   assert.equal(qa[0].author, 'Sam Lee');
-  assert.equal(qa[0].url, 'https://www.quora.com/How-much-is-a-new-kitchen/answer/Sam-Lee');
+  assert.equal(qa[0].url, 'https://www.quora.com/How-much-is-a-bluetooth-adapter/answer/Sam-Lee');
   assert.equal(qa[0].comments, '3');
   const fb = await inPage('https://www.facebook.com/groups/1/posts/2/', `<html><body>
-    <div role="article" aria-label="Post"><div dir="auto">Our new kitchen</div>
-      <div role="article" aria-label="Comment by Dani Ray 2 days ago"><div dir="auto">Who did your worktops? Looking for a fitter</div></div></div></body></html>`, cb.extractFacebookComments);
-  assert.deepEqual(fb.map((c) => [c.author, c.text]), [['Dani Ray', 'Who did your worktops? Looking for a fitter']]);
+    <div role="article" aria-label="Post"><div dir="auto">Our new desk setup</div>
+      <div role="article" aria-label="Comment by Dani Ray 2 days ago"><div dir="auto">Which dongle did you use? Looking for one</div></div></div></body></html>`, cb.extractFacebookComments);
+  assert.deepEqual(fb.map((c) => [c.author, c.text]), [['Dani Ray', 'Which dongle did you use? Looking for one']]);
   const li = await inPage('https://www.linkedin.com/feed/update/urn:li:activity:1/', `<html><body>
     <article class="comments-comment-entity" data-id="urn:li:comment:9"><span class="comments-comment-meta__description-title">Priya N</span>
-      <div class="comments-comment-item__main-content">We need a kitchen fitter for our office canteen, any tips?</div></article></body></html>`, cb.extractLinkedInComments);
+      <div class="comments-comment-item__main-content">We need Bluetooth adapters for our office PCs, any tips?</div></article></body></html>`, cb.extractLinkedInComments);
   assert.deepEqual(li.map((c) => [c.id, c.author]), [['urn:li:comment:9', 'Priya N']]);
 });
 
@@ -256,22 +256,22 @@ test('pageWall: login pages and security checks are spotted, normal pages are no
 
 // ------------------------------------------------------------ ScrapeCreators ----
 test('collect-api: requests and response mapping follow the ScrapeCreators docs', () => {
-  assert.deepEqual(api.requestsFor('reddit', 'kitchen fitter', 7), [{ path: '/v1/reddit/search', params: { query: 'kitchen fitter', filter: 'posts', sort: 'new', timeframe: 'week' } }]);
+  assert.deepEqual(api.requestsFor('reddit', 'bluetooth adapter', 7), [{ path: '/v1/reddit/search', params: { query: 'bluetooth adapter', filter: 'posts', sort: 'new', timeframe: 'week' } }]);
   assert.equal(api.requestsFor('tiktok', 'x', 45)[0].params.date_posted, 'last-3-months');
-  assert.equal(api.requestsFor('instagram', '#Kitchen Renovation', 3)[0].params.hashtag, 'kitchenrenovation');
-  assert.deepEqual(api.requestsFor('facebook', 'x', 7, { groups: ['https://www.facebook.com/groups/leedshomes'] }), [{ path: '/v1/facebook/group/posts', params: { url: 'https://www.facebook.com/groups/leedshomes', sort_by: 'CHRONOLOGICAL' } }]);
+  assert.equal(api.requestsFor('instagram', '#Desk Setup', 3)[0].params.hashtag, 'desksetup');
+  assert.deepEqual(api.requestsFor('facebook', 'x', 7, { groups: ['https://www.facebook.com/groups/leedsgamers'] }), [{ path: '/v1/facebook/group/posts', params: { url: 'https://www.facebook.com/groups/leedsgamers', sort_by: 'CHRONOLOGICAL' } }]);
   assert.deepEqual(api.requestsFor('quora', 'x'), []);
 
-  const rd = api.mapResponse('reddit', { posts: [{ title: 'Kitchen fitter recommendations in Leeds?', selftext: 'Ours cancelled.', permalink: '/r/Leeds/comments/zz1/kitchen/', author: 'sam', subreddit: 'Leeds', num_comments: 1, created_utc: 1794700000 }] });
-  assert.deepEqual(rd[0], { platform: 'reddit', url: 'https://www.reddit.com/r/Leeds/comments/zz1/kitchen/', text: 'Kitchen fitter recommendations in Leeds?\nOurs cancelled.', author: 'sam', group: 'r/Leeds', comments: 1, postedAt: 1794700000 });
+  const rd = api.mapResponse('reddit', { posts: [{ title: 'Bluetooth adapter recommendations in Leeds?', selftext: 'Ours died.', permalink: '/r/Leeds/comments/zz1/bluetooth/', author: 'sam', subreddit: 'Leeds', num_comments: 1, created_utc: 1794700000 }] });
+  assert.deepEqual(rd[0], { platform: 'reddit', url: 'https://www.reddit.com/r/Leeds/comments/zz1/bluetooth/', text: 'Bluetooth adapter recommendations in Leeds?\nOurs died.', author: 'sam', group: 'r/Leeds', comments: 1, postedAt: 1794700000 });
   const tt = api.mapResponse('tiktok', { search_item_list: [{ aweme_info: { aweme_id: '74', desc: 'reveal', create_time: 1794700000, author: { unique_id: 'maya' }, statistics: { comment_count: 9, play_count: 100 } } }] });
   assert.equal(tt[0].url, 'https://www.tiktok.com/@maya/video/74');
   const x = api.mapResponse('x', { posts: [{ rest_id: '1', url: 'https://x.com/jo/status/1', legacy: { full_text: 'worth it?', reply_count: 0, created_at: 'Sat Nov 15 10:00:00 +0000 2026' }, views: { count: 5 } }] });
   assert.equal(x[0].author, 'jo');
-  const li = api.mapResponse('linkedin', { posts: [{ url: 'https://www.linkedin.com/posts/acme_kitchen-activity-1', description: 'Anyone know a good kitchen fitter?', author: { name: 'Acme Ltd', url: 'https://www.linkedin.com/company/acme' }, commentCount: 0, datePublished: '2026-11-15T10:00:00Z' }] });
+  const li = api.mapResponse('linkedin', { posts: [{ url: 'https://www.linkedin.com/posts/acme_bluetooth-activity-1', description: 'Anyone know a good bluetooth adapter?', author: { name: 'Acme Ltd', url: 'https://www.linkedin.com/company/acme' }, commentCount: 0, datePublished: '2026-11-15T10:00:00Z' }] });
   assert.equal(li[0].authorUrl, 'https://www.linkedin.com/company/acme');
-  const fb = api.mapResponse('facebook', { posts: [{ id: '1', url: 'https://www.facebook.com/groups/leedshomes/posts/1/', text: 'Can anyone recommend a kitchen fitter?', author: { name: 'Sam R.' }, commentCount: 1, publishTime: 1794700000 }] }, { group: 'https://www.facebook.com/groups/leedshomes' });
-  assert.equal(fb[0].group, 'https://www.facebook.com/groups/leedshomes');
+  const fb = api.mapResponse('facebook', { posts: [{ id: '1', url: 'https://www.facebook.com/groups/leedsgamers/posts/1/', text: 'Can anyone recommend a bluetooth adapter?', author: { name: 'Sam R.' }, commentCount: 1, publishTime: 1794700000 }] }, { group: 'https://www.facebook.com/groups/leedsgamers' });
+  assert.equal(fb[0].group, 'https://www.facebook.com/groups/leedsgamers');
   assert.deepEqual(api.mapComments('instagram', { comments: [{ id: '5', text: 'price?', created_at: 1794700000, user: { username: 'lena' }, child_comment_count: 0 }] }), [{ id: '5', text: 'price?', author: 'lena', postedAt: 1794700000, comments: 0 }]);
 });
 
@@ -344,13 +344,13 @@ test('search form: served on 127.0.0.1 with a one-time token, JSON-only actions'
 
 
 test('commentLeads: only commenters who ask for something; rhetorical questions and advice are not leads', () => {
-  const cfg = { keywords: ['kitchen fitter', 'new kitchen cost'], offerings: ['kitchen fitting'], intentPhrases: ['recommend', 'how much'], minScore: 4 };
-  const post = { text: 'How much does a new kitchen installation cost in Leeds?', author: 'op' };
+  const cfg = { keywords: ['bluetooth adapter', 'bluetooth adapter price'], offerings: ['bluetooth adapters'], intentPhrases: ['recommend', 'how much'], minScore: 4 };
+  const post = { text: 'How much does a new bluetooth adapter cost in Leeds?', author: 'op' };
   const leads = cb.commentLeads('quora', post, [
     { text: 'Why are landlords viewed as hugely rich moneybags? Allow me to pose some different questions about rent.', author: 'a' },
-    { text: 'Kitchen remodelling costs so much for the same reason wedding venues do.', author: 'b' },
+    { text: 'Wireless gadgets cost so much for the same reason phone chargers do.', author: 'b' },
     { text: 'How much did yours cost in the end?', author: 'c' },
-    { text: 'We are planning ours too. Can anyone recommend a kitchen fitter in Leeds who does evenings? '.repeat(4), author: 'd' },
+    { text: 'We are planning ours too. Can anyone recommend a bluetooth adapter in Leeds that works on Linux? '.repeat(4), author: 'd' },
     { text: 'Long story about our holiday and the weather, but does anyone know a good hotel? '.repeat(6), author: 'e' },
   ], cfg);
   assert.deepEqual(leads.map((l) => l.author).sort(), ['c', 'd']);
@@ -361,13 +361,13 @@ test('facebookFromJson: posts from Facebook\'s page data (link, text, author, gr
     post_id: '1470423121036052', creation_time: 1779991910,
     url: 'https://www.facebook.com/groups/188090519269325/permalink/1470423121036052/',
     actors: [{ name: 'Sam Lee' }], to: { __typename: 'Group', name: 'Leeds Home Owners' },
-    comet_sections: { content: { story: { message: { text: 'Can anyone recommend a kitchen fitter in Leeds?' } } },
+    comet_sections: { content: { story: { message: { text: 'Can anyone recommend a bluetooth adapter in Leeds?' } } },
       feedback: { comments: { total_count: 4, edges: [{ node: { body: { text: 'x' }, comet_sections: { deep: { deeper: { message: { text: 'A comment under the post' } } } } } }] } } },
   };
   const lines = [JSON.stringify({ data: { serpResponse: { results: { edges: [{ node: { story } }] } } } }), JSON.stringify({ extensions: {} })].join('\n');
   const items = cb.facebookFromJson(cb.jsonOf(`for (;;);${lines}`));
   assert.equal(items.length, 1);
-  assert.deepEqual(items[0], { platform: 'facebook', url: 'https://www.facebook.com/groups/188090519269325/posts/1470423121036052/', text: 'Can anyone recommend a kitchen fitter in Leeds?',
+  assert.deepEqual(items[0], { platform: 'facebook', url: 'https://www.facebook.com/groups/188090519269325/posts/1470423121036052/', text: 'Can anyone recommend a bluetooth adapter in Leeds?',
     author: 'Sam Lee', group: 'Leeds Home Owners', comments: 4, postedAt: new Date(1779991910 * 1000).toISOString() });
 });
 
@@ -411,7 +411,7 @@ test('facebookGroupList: the groups the user belongs to, by name and link, witho
 });
 
 test('withArea: each keyword is also searched with the first place of the area', () => {
-  assert.deepEqual(cb.withArea(['kitchen fitter', 'kitchen fitter leeds'], 'Leeds, UK'), ['kitchen fitter', 'kitchen fitter leeds', 'kitchen fitter Leeds']);
+  assert.deepEqual(cb.withArea(['bluetooth adapter', 'bluetooth adapter leeds'], 'Leeds, UK'), ['bluetooth adapter', 'bluetooth adapter leeds', 'bluetooth adapter Leeds']);
   assert.deepEqual(cb.withArea(['sinks'], ''), ['sinks']);
 });
 

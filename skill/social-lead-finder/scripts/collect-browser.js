@@ -1179,7 +1179,7 @@ export const GOAL_MAX = 100;
 export const HOURS_MAX = 24;
 // with a lead goal, each round takes up to this many new posts per platform
 export const GOAL_ROUND_POSTS = 25;
-/** "kitchen fitter" -> also "kitchen fitter Leeds" (the first part of the area), when asked for. */
+/** "wifi adapter" -> also "wifi adapter Leeds" (the first part of the area), when asked for. */
 export const withArea = (keywords, area) => {
   const place = String(area || '').split(',')[0].trim();
   return place ? [...new Set([...keywords, ...keywords.filter((k) => !k.toLowerCase().includes(place.toLowerCase())).map((k) => `${k} ${place}`)])] : keywords;

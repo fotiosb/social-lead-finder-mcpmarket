@@ -71,24 +71,24 @@ test('off-topic: the agent marks a post off-topic; it is hidden from lists, draf
 
 test('results page: every post with a link, scraped text escaped', () => {
   const found = {
-    quora: [{ url: 'https://www.quora.com/How-much-is-a-new-kitchen', text: 'How much is a new kitchen?', comments: 0, foundVia: 'new kitchen cost' }],
-    reddit: [{ url: 'javascript:alert(1)', text: '<img src=x onerror=alert(1)> kitchen fitter wanted', comments: 3, group: 'r/DIYUK' }],
+    quora: [{ url: 'https://www.quora.com/How-much-is-a-dog-groom', text: 'How much is a dog groom?', comments: 0, foundVia: 'dog grooming cost' }],
+    reddit: [{ url: 'javascript:alert(1)', text: '<img src=x onerror=alert(1)> dog groomer wanted', comments: 3, group: 'r/dogs' }],
   };
   const html = review.resultsHtml(found, { lines: ['Quora: 1 of 25 posts (no more results for these keywords)'] });
   assert.match(html, /<title>Search Results<\/title>/);
-  assert.match(html, /<a href="https:\/\/www\.quora\.com\/How-much-is-a-new-kitchen" target="_blank" rel="noopener noreferrer">How much is a new kitchen\?<\/a>/);
+  assert.match(html, /<a href="https:\/\/www\.quora\.com\/How-much-is-a-dog-groom" target="_blank" rel="noopener noreferrer">How much is a dog groom\?<\/a>/);
   assert.match(html, /0 answers/);
   assert.ok(!html.includes('<img src=x'), 'scraped HTML is escaped');
   assert.ok(!html.includes('href="javascript:'), 'only http(s) links');
   assert.match(html, /Quora: 1 of 25 posts/);
 });
 
-const POST = { url: 'https://www.reddit.com/r/DIYUK/comments/abc/', text: 'Kitchen fitter recommendations in Leeds?', comments: 4, author: 'op' };
+const POST = { url: 'https://www.reddit.com/r/dogs/comments/abc/', text: 'Dog groomer recommendations in Leeds?', comments: 4, author: 'op' };
 const RESULT = {
-  found: { reddit: [POST, { url: 'https://www.reddit.com/r/x/comments/def/', text: 'Landlord asks about a new roof or kitchen cost', comments: 0 }] },
+  found: { reddit: [POST, { url: 'https://www.reddit.com/r/x/comments/def/', text: 'Landlord asks about a new roof or boiler cost', comments: 0 }] },
   leads: [
-    { platform: 'reddit', post: POST, comment: { text: 'Can anyone recommend a kitchen fitter? How much did yours cost?', author: 'sam', score: 9, reasons: ['asks a question'] } },
-    { platform: 'reddit', post: POST, comment: { text: '<b>Anyone</b> know a good fitter near Leeds?', author: 'jo', score: 7, reasons: [] } },
+    { platform: 'reddit', post: POST, comment: { text: 'Can anyone recommend a dog groomer? How much did yours cost?', author: 'sam', score: 9, reasons: ['asks a question'] } },
+    { platform: 'reddit', post: POST, comment: { text: '<b>Anyone</b> know a good groomer near Leeds?', author: 'jo', score: 7, reasons: [] } },
   ],
   lines: ['Reddit: 2 of 25 posts (no more results for these keywords)'], commentsRead: 1,
 };
@@ -117,36 +117,36 @@ test('search run: posts and comment leads get ids; the agent drops off-topic one
     const leads = fs.readFileSync(pages.leads, 'utf8');
     assert.match(leads, /<title>Leads in Comments<\/title>/);
     assert.match(leads, /<details class="post" data-p="reddit"><summary>/, 'one foldable section per post');
-    assert.match(leads, /Can anyone recommend a kitchen fitter/);
+    assert.match(leads, /Can anyone recommend a dog groomer/);
     assert.ok(!leads.includes('<b>Anyone</b>'), 'dropped lead is gone and text is escaped anyway');
-    assert.match(fs.readFileSync(pages.results, 'utf8'), /Kitchen fitter recommendations in Leeds\?/);
+    assert.match(fs.readFileSync(pages.results, 'utf8'), /Dog groomer recommendations in Leeds\?/);
   } finally { process.chdir(cwd); ws.cleanup(); }
 });
 
 test('rank ingest keeps what the agent dropped as off-topic hidden', async () => {
   const ws = workspace({ withRaw: false });
   try {
-    await run('setup.js', ['init', '--name', 'Oakline', '--offerings', 'kitchen fitting', '--keywords', 'kitchen fitter,new kitchen cost'], { cwd: ws.dir });
+    await run('setup.js', ['init', '--name', 'Tidy Tails', '--offerings', 'dog grooming', '--keywords', 'dog groomer,dog grooming cost'], { cwd: ws.dir });
     fs.writeFileSync(path.join(ws.lf, 'raw', 'reddit-browser-1.json'), JSON.stringify({ items: [
-      { platform: 'reddit', url: 'https://www.reddit.com/r/a/comments/one/', text: 'Can anyone recommend a kitchen fitter in Leeds?', comments: 0 },
-      { platform: 'reddit', url: 'https://www.reddit.com/r/b/comments/two/', text: 'How much does a new kitchen cost for a landlord with a new roof?', comments: 0 },
+      { platform: 'reddit', url: 'https://www.reddit.com/r/a/comments/one/', text: 'Can anyone recommend a dog groomer in Leeds?', comments: 0 },
+      { platform: 'reddit', url: 'https://www.reddit.com/r/b/comments/two/', text: 'How much does dog grooming cost for a landlord with a new roof?', comments: 0 },
     ] }));
-    const one = { url: 'https://www.reddit.com/r/a/comments/one/', text: 'Can anyone recommend a kitchen fitter in Leeds?', author: 'op' };
+    const one = { url: 'https://www.reddit.com/r/a/comments/one/', text: 'Can anyone recommend a dog groomer in Leeds?', author: 'op' };
     fs.writeFileSync(path.join(ws.lf, 'raw', 'reddit-comments-browser-1.json'), JSON.stringify({ source: 'collect-browser', platform: 'reddit', posts: [
       { commentsOf: one, response: { comments: [
-        { id: 't1_x', text: 'Who fitted yours? I need a kitchen fitter too, how much did it cost?', author: 'sam' },
-        { id: 't1_y', text: 'Does anyone know a kitchen fitter who also does   roofs?', author: 'kim' },
+        { id: 't1_x', text: 'Who did yours? I need a dog groomer too, how much did it cost?', author: 'sam' },
+        { id: 't1_y', text: 'Does anyone know a dog groomer who also does   cats?', author: 'kim' },
       ] } }] }));
     const cwd = process.cwd(); process.chdir(ws.dir);
     let comments;
-    try { comments = [review.dropFromRun({ posts: [{ id: 'p1', url: one.url }], leads: [{ id: 'c1', postId: 'p1', text: 'Does anyone know a kitchen fitter who also does roofs?' }], dropped: { posts: [], leads: [] } }, ['c1'])]; } finally { process.chdir(cwd); }
+    try { comments = [review.dropFromRun({ posts: [{ id: 'p1', url: one.url }], leads: [{ id: 'c1', postId: 'p1', text: 'Does anyone know a dog groomer who also does cats?' }], dropped: { posts: [], leads: [] } }, ['c1'])]; } finally { process.chdir(cwd); }
     const off = JSON.parse(fs.readFileSync(path.join(ws.lf, 'off-topic.json'), 'utf8'));
     fs.writeFileSync(path.join(ws.lf, 'off-topic.json'), JSON.stringify({ posts: ['https://www.reddit.com/r/b/comments/two'], comments: off.comments }));
     await run('rank.js', ['ingest'], { cwd: ws.dir });
     const q = readQueue(ws.lf);
     assert.equal(comments.length, 1);
-    assert.equal(q.items.find((i) => i.kind === 'comment' && /roofs/.test(i.text)).status, 'off-topic', 'a dropped comment stays dropped');
-    assert.equal(q.items.find((i) => i.kind === 'comment' && /Who fitted/.test(i.text)).status, 'new');
+    assert.equal(q.items.find((i) => i.kind === 'comment' && /cats/.test(i.text)).status, 'off-topic', 'a dropped comment stays dropped');
+    assert.equal(q.items.find((i) => i.kind === 'comment' && /Who did yours/.test(i.text)).status, 'new');
     assert.equal(q.items.find((i) => /landlord/.test(i.text)).status, 'off-topic');
     assert.equal(q.items.find((i) => /recommend/.test(i.text)).status, 'new');
   } finally { ws.cleanup(); }
@@ -179,22 +179,22 @@ test('report: the agent\'s web search results join the run with ids, are checked
   const cwd = process.cwd();
   try {
     const cfgFile = path.join(ws.lf, 'config.json');
-    fs.writeFileSync(cfgFile, JSON.stringify({ business: { name: 'Oakline Kitchens', location: 'Leeds' }, keywords: ['kitchen fitter', 'new kitchen cost'], lastSearch: { keywords: ['kitchen fitter'], days: 45 } }));
+    fs.writeFileSync(cfgFile, JSON.stringify({ business: { name: 'Tidy Tails', location: 'Leeds' }, keywords: ['dog groomer', 'dog grooming cost'], lastSearch: { keywords: ['dog groomer'], days: 45 } }));
     process.chdir(ws.dir);
     review.saveRun(review.makeRun(RESULT, { review: 'agent' }));
     process.chdir(cwd);
     fs.mkdirSync(path.join(ws.lf, 'raw'), { recursive: true });
-    fs.writeFileSync(path.join(ws.lf, 'raw', 'reddit-web-1.json'), JSON.stringify({ source: 'web-search', platform: 'reddit', query: 'site:reddit.com "kitchen fitter"', results: [
-      { url: 'https://www.reddit.com/r/Leeds/comments/w1/any_good_kitchen_fitter/', title: 'Any good kitchen fitter in Leeds? : r/Leeds', snippet: 'Looking for a recommendation' },
+    fs.writeFileSync(path.join(ws.lf, 'raw', 'reddit-web-1.json'), JSON.stringify({ source: 'web-search', platform: 'reddit', query: 'site:reddit.com "dog groomer"', results: [
+      { url: 'https://www.reddit.com/r/Leeds/comments/w1/any_good_dog_groomer/', title: 'Any good dog groomer in Leeds? : r/Leeds', snippet: 'Looking for a recommendation' },
       { url: 'https://www.reddit.com/r/x/comments/w2/cats/', title: 'My cat sleeps all day', snippet: 'Pictures' },
-      { url: POST.url, title: 'the same post the browser found', snippet: 'kitchen fitter' },
+      { url: POST.url, title: 'the same post the browser found', snippet: 'dog groomer' },
     ] }));
     // the agent opens the pages without having listed the run: it is shown the new result first
     let r = await run('collect-browser.js', ['report', '--drop', 'p2', '--no-open'], { cwd: ws.dir });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /Added 1 web search result your AI agent saved: p3/);
     assert.match(r.stdout, /REVIEW NEEDED: 1 new web search result/);
-    assert.match(r.stdout, /p3 \[\? replies, web search, asks\] Any good kitchen fitter in Leeds\?/);
+    assert.match(r.stdout, /p3 \[\? replies, web search, asks\] Any good dog groomer in Leeds\?/);
     assert.ok(!fs.existsSync(path.join(ws.lf, 'results.html')), 'pages wait for the check');
     r = await run('collect-browser.js', ['report', '--no-open'], { cwd: ws.dir });
     assert.equal(r.status, 0, r.stderr);
@@ -202,13 +202,13 @@ test('report: the agent\'s web search results join the run with ids, are checked
     const saved = JSON.parse(fs.readFileSync(path.join(ws.lf, 'last-run.json'), 'utf8'));
     assert.deepEqual(saved.posts.map((p) => p.id), ['p1', 'p3'], 'p2 dropped, the web result kept');
     assert.match(saved.lines.join('\n'), /Web search by your AI agent: Reddit 1/);
-    assert.match(fs.readFileSync(path.join(ws.lf, 'results.html'), 'utf8'), /Any good kitchen fitter in Leeds/);
+    assert.match(fs.readFileSync(path.join(ws.lf, 'results.html'), 'utf8'), /Any good dog groomer in Leeds/);
   } finally { process.chdir(cwd); ws.cleanup(); }
 });
 
 test('lead goal: where it stands, and why it stops', () => {
   const now = Date.parse('2026-11-20T12:00:00Z');
-  const base = review.makeRun(RESULT, { review: 'agent', goal: { target: 3, maxHours: 3, search: { keywords: ['kitchen fitter'] } } });
+  const base = review.makeRun(RESULT, { review: 'agent', goal: { target: 3, maxHours: 3, search: { keywords: ['dog groomer'] } } });
   const at = (h) => new Date(now - h * 3600000).toISOString();
   const g = (run) => review.goalStatus(run, now);
   assert.equal(review.goalStatus(review.makeRun(RESULT)), null, 'no goal set');
@@ -232,7 +232,7 @@ test('results page: what the AI agent dropped is listed per platform, folded', (
   try {
     process.chdir(ws.dir);
     const run = review.dropFromRun(review.makeRun(RESULT, { review: 'agent' }), ['p2']);
-    assert.equal(run.droppedItems.posts[0].text, 'Landlord asks about a new roof or kitchen cost');
+    assert.equal(run.droppedItems.posts[0].text, 'Landlord asks about a new roof or boiler cost');
     review.writeReports(run);
     const html = fs.readFileSync(path.join(ws.lf, 'results.html'), 'utf8');
     assert.match(html, /<details class="dropped"><summary>Left out: 1 post \(Reddit 1\)/);
@@ -245,7 +245,7 @@ test('report and the lead goal: only the check right after a search goes on sear
   const cwd = process.cwd();
   try {
     process.chdir(ws.dir);
-    const run1 = review.makeRun(RESULT, { review: 'agent', goal: { target: 5, maxHours: 3, search: { platforms: ['reddit'], keywords: ['kitchen fitter'] } } });
+    const run1 = review.makeRun(RESULT, { review: 'agent', goal: { target: 5, maxHours: 3, search: { platforms: ['reddit'], keywords: ['dog groomer'] } } });
     review.saveRun(run1); // as a search leaves it, but not waiting for the agent's check (it was opened again later)
     process.chdir(cwd);
     let r = await run('collect-browser.js', ['report', '--no-open'], { cwd: ws.dir });
@@ -263,7 +263,7 @@ test('report and the lead goal: only the check right after a search goes on sear
 
 test('asking posts count as leads; the AI agent can correct which posts ask', () => {
   const run = review.makeRun(RESULT, { review: 'agent' });
-  assert.deepEqual(run.posts.map((p) => !!p.asks), [true, false], '"Kitchen fitter recommendations in Leeds?" asks; a statement does not');
+  assert.deepEqual(run.posts.map((p) => !!p.asks), [true, false], '"Dog groomer recommendations in Leeds?" asks; a statement does not');
   assert.equal(review.leadCount(run), 3);
   const fixed = review.markAsking(run, ['p2'], ['p1']);
   assert.deepEqual(fixed.posts.map((p) => !!p.asks), [false, true]);
@@ -275,7 +275,7 @@ test('area: posts naming it are marked; "only my area" leaves the others out, an
   const cwd = process.cwd();
   try {
     process.chdir(ws.dir);
-    assert.equal(review.namesArea('Kitchen fitter in leeds?', 'Leeds, UK'), true);
+    assert.equal(review.namesArea('Dog groomer in leeds?', 'Leeds, UK'), true);
     assert.equal(review.namesArea('Moving to the UK soon', 'Leeds, UK'), true);
     assert.equal(review.namesArea('Contact us today', 'Leeds, US'), false, 'short codes count only in capitals');
     const first = review.makeRun(RESULT, { area: { place: 'Leeds', mode: 'first' } });

@@ -6,7 +6,9 @@
 //   - retrieval (RAG) from this user's own decisions: posts the AI agent kept or dropped when it
 //     ran the check, posts the user brought back or answered. The ones most like the posts being
 //     judged go into the question as examples (BM25 word match: no extra model to download);
-//   - built-in examples from other fields while there are few of the user's own;
+//   - retrieval from a built-in library of judged posts from many kinds of business (llama-cases.js):
+//     the cases most like each post (its words and its kind: a question, a price, an advert, people
+//     of the trade, news...) and most like what is promoted, with every kind of answer shown;
 //   - a 0-3 fit score with a short reason first, and a second look before anything is dropped
 //     (local-agent.js);
 //   - replies the user actually posted, as voice examples for new drafts (draft.js).
@@ -21,6 +23,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseAgentJson } from './agentio.js';
+import { LIBRARY } from './llama-cases.js';
 
 const DIR = () => path.resolve('leadfinder');
 const MEMORY = 'llama-memory.json';
@@ -135,21 +138,67 @@ export function similarReplies(memory, text, max = 2) {
 
 // ---------------------------------------------------------------- prompts ----
 /**
- * Examples from other fields, as "who wrote it" and "what about": the hard cases small models get
- * wrong (a rival named, a tradesperson showing their work, a nearby service, other senses).
+ * What kind of post it is, as extra words for retrieval: a question, asking for names, comparing,
+ * a price, the writer's own trouble, an advert, people of the trade, a job ad, news, hashtags.
  */
-export const SEEDS = [
-  { promoted: 'a home cleaning service', text: 'Has anyone used Molly Maid? Are they worth the money?', who: 'customer', about: 'this', note: 'another provider of the same service: they are choosing' },
-  { promoted: 'an electric bike shop', text: 'Is a Rad Power bike reliable? Thinking of buying one for my commute', who: 'customer', about: 'this', note: 'another brand still counts' },
-  { promoted: 'a running shoe shop', text: 'My knees hurt after every 5k. Could my shoes be the problem?', who: 'customer', about: 'this', note: 'has the problem it solves' },
-  { promoted: 'a wedding photographer', text: 'Behind the scenes of today\'s wedding shoot! Now booking 2027 #weddingphotography', who: 'seller', about: 'this', note: 'showing and selling their own work' },
-  { promoted: 'a hair salon', text: 'Fellow stylists, which scissors do you use for dry cutting?', who: 'trade', about: 'this', note: 'professionals talking shop' },
-  { promoted: 'an interior painter', text: 'How much does it cost to retile a bathroom?', who: 'customer', about: 'nearby', note: 'a different service' },
-  { promoted: 'a bike shop', text: 'Did the Tour de France winner really ride a bike with a hidden motor?', who: 'other', about: 'this', note: 'news and trivia: no need of their own' },
-  { promoted: 'a yoga studio', text: 'Downward Dog is the name of our new album, out Friday', who: 'other', about: 'other', note: 'the same words in another sense' },
+const CUES = [
+  ['q', /\?/],
+  ['ask', /\b(recommend|recommendations?|recs?|suggest|any(one|body) (know|tried|used)|who (did|do|does|should)|where (do|can|did|should) (i|we|you)|need (a|an|someone)|looking for)\b/i],
+  ['choose', /\b(vs\.?|versus|or should|worth (it|the)|better than|compared|which (one|is|should)|best)\b/i],
+  ['price', /\b(cost|costs|price|prices|how much|budget|cheap|expensive|quote|quotes|afford)\b|[£$€]\d/i],
+  ['trouble', /\b(broke|broken|died|dead|keeps|won'?t|doesn'?t|can'?t|hurts?|pain|problem|issue|drops?|dropping|disconnect\w*|terrible|trash|fails?|leak\w*|help)\b/i],
+  ['mine', /\b(i|i'm|im|my|we|we're|our|me)\b/i],
+  ['promo', /(link in bio|\bdm (us|me|to)\b|\bbook(ing)? (now|online|via)|bookings? (now )?open|shop now|order (now|today|by)|\d+% off|\bsale\b|free (trial|quote|estimate|delivery|audit)|now (booking|open|taking|available)|call (us|for|to)|in stock|new (stock|collection|arrivals?|feature)|try it free|just (listed|landed|installed)|happy customer)/i],
+  ['trade', /^(fellow \w+|[a-z ]*\b(\w+ers|\w+ists|\w+ians|\w+ors|\w+ios|techs|devs|engineers|teachers|cpas)[:,])/i],
+  ['job', /\b(hiring|now hiring|apply (via|now|here)|job opening|vacancy)\b/i],
+  ['news', /\b(announce[sd]?|reports?|study|figures|record (high|low)|analysts?|official(ly)?|launch(es|ed)?|rolls? out|released|published|watchdog|government)\b/i],
+  ['tags', /#\w/],
+  ['same', /\b(which|what) (\w+ ){0,2}(is|are) (this|that|these|those|it|they)\b|\bwhere (is|are|did you get|did you buy|can i get) (this|that|these|those|it|one)\b/i],
+  ['why', /^\W*(why|how come)\b|\bwhy (do|does|did|is|are|was|were|can|can'?t|would|should)\b/i],
+  ['show', /\b(review(ed)?|unboxing|explained|line-?up|ranking|ranked|tested|tier list|comparison|full video|my channel|swipe|transformation|watch (me|us|this)|save this|follow for more|satisfying|of the day|routine)\b/i],
 ];
+export const cues = (text) => CUES.filter(([, re]) => re.test(String(text || ''))).map(([k]) => `_${k}`);
+const kindOf = (c) => (c.who === 'customer' ? (c.about === 'this' ? 'customer-this' : 'customer-not') : c.who);
+const KINDS = ['customer-this', 'customer-not', 'seller', 'trade', 'other'];
 
-const fieldLine = (brief) => (brief?.field ? `The field: ${brief.field}.${brief.related?.length ? ` Also part of it: ${brief.related.join(', ')}.` : ''}\n` : '');
+/**
+ * Built-in cases most like `items` (RAG over llama-cases.js). A case scores by its words and kind
+ * of post (BM25 over both), plus how alike its business is to what is promoted here (0..1). For
+ * each item: the closest lead and the closest non-lead; then, for every kind of answer not shown
+ * yet, its closest case; up to `max`, closest first.
+ */
+export function libraryExamples(items, { context = '', brief = null, library = LIBRARY, max = 12, perItem = 2 } = {}) {
+  if (!library?.length || !items?.length) return [];
+  const docs = library.map((c) => [...tokens(c.text), ...cues(c.text)]);
+  const field = [...tokens(context), ...tokens(brief?.field), ...(brief?.related || []).flatMap((t) => tokens(t))];
+  const near = bm25(library.map((c) => tokens(c.promoted)), field);
+  const top = Math.max(...near, 1);
+  const scores = items.map((it) => bm25(docs, [...tokens(it.text), ...cues(it.text)]).map((x, i) => x + near[i] / top));
+  const chosen = new Map();
+  const add = (i, x) => { if (!chosen.has(i) || chosen.get(i) < x) chosen.set(i, x); };
+  const best = (sc, keep, n) => sc.map((x, i) => ({ x, i })).filter(({ i }) => keep(library[i])).sort((p, q) => q.x - p.x).slice(0, n);
+  const each = Math.max(1, Math.round(perItem / 2));
+  for (const sc of scores) {
+    best(sc, (c) => kindOf(c) === 'customer-this', each).forEach(({ x, i }) => add(i, x));
+    best(sc, (c) => kindOf(c) !== 'customer-this', each).forEach(({ x, i }) => add(i, x));
+  }
+  const mean = library.map((_, i) => scores.reduce((t, sc) => t + sc[i], 0) / scores.length);
+  for (const k of KINDS) {
+    if ([...chosen.keys()].some((i) => kindOf(library[i]) === k)) continue;
+    best(mean, (c) => kindOf(c) === k, 1).forEach(({ x, i }) => add(i, x));
+  }
+  return [...chosen.entries()].sort((p, q) => q[1] - p[1]).slice(0, max).map(([i]) => library[i]);
+}
+
+/** For the second look: the closest cases of a customer asking about this kind, and about a nearby kind. */
+export function contrastExamples(item, { context = '', brief = null, library = LIBRARY, each = 2 } = {}) {
+  const ex = libraryExamples([item], { context, brief, library: library.filter((c) => c.who === 'customer'), max: 40, perItem: 2 * each });
+  return [...ex.filter((c) => c.about === 'this').slice(0, each), ...ex.filter((c) => c.about !== 'this').slice(0, each)];
+}
+
+const exampleLine = (e) => `- (promoted: ${e.promoted}) "${oneLine(e.text, 200)}" -> who ${e.who}, about ${e.about}: ${e.why}`;
+
+const fieldLine = (brief) => (brief?.field ? `The field: ${brief.field}.${brief.related?.length ? ` Also part of it: ${brief.related.join(', ')}.` : ''}${brief.different?.length ? ` Related but different kinds (about "nearby"): ${brief.different.join(', ')}.` : ''}\n` : '');
 
 export const WHO = `"who" - what the writer is doing:
 - "customer": the writer shows they may buy, hire, use or need this kind of product or service themselves: they ask for advice on choosing it, compare options, plan to get it, or have a problem it solves. Asking about another brand or provider still counts: they are choosing.
@@ -161,33 +210,39 @@ export const WHO = `"who" - what the writer is doing:
 /** A lead is a customer about this kind of thing. */
 export const isLead = (who, about) => (who === 'customer' && about === 'this');
 
-/** The check, coached: field brief, who/about questions, the user's own decisions and other fields' examples. */
-export function coachedReviewPrompt(context, items, { brief = null, examples = [], seeds = SEEDS } = {}) {
+/**
+ * The check, coached: field brief, who/about questions, the user's own decisions and the closest
+ * cases from the built-in library (other businesses, judged the same way). `seeds`: fixed cases instead.
+ */
+export function coachedReviewPrompt(context, items, { brief = null, examples = [], seeds = null } = {}) {
   const own = examples.map((e) => `- "${oneLine(e.text, 220)}" -> ${e.lead ? 'a lead (kept)' : 'not a lead (dropped)'}${e.by === 'user' ? ', the user said so' : ''}`);
-  const other = seeds.map((e) => `- (promoted: ${e.promoted}) "${e.text}" -> who ${e.who}, about ${e.about}: ${e.note}`);
+  const other = (seeds || libraryExamples(items, { context, brief })).map(exampleLine);
   return `${context}
 ${fieldLine(brief)}
 For each item below, say who wrote it and what it is about, compared with what is promoted above.
 ${WHO}
 "asks": true when the text itself asks a question or asks for something.
 ${own.length ? `\nEarlier decisions for this user (similar posts; a lead is a customer about this):\n${own.join('\n')}\n` : ''}
-Examples from other fields:
+Examples from other businesses, judged the same way:
 ${other.join('\n')}
 
 Items:
 ${items.map((i) => `[${i.id}] ${i.where}: ${oneLine(i.text, 400)}${i.post ? `\n    (a comment under this post: ${oneLine(i.post, 160)})` : ''}`).join('\n')}
 
-Answer with JSON only, one entry for every item:
-{"items": [{"id": "${items[0]?.id || 'p1'}", "who": "customer", "about": "this", "asks": true}]}`;
+Answer with JSON only, one entry for each of ${items.map((i) => i.id).join(', ')}, in this form (no answer is filled in for you):
+{"items": [{"id": "...", "who": "...", "about": "...", "asks": "..."}]}`;
 }
 
 /**
  * The second look, alone, at a customer whose post seemed to be about something nearby or other:
  * kept when it is the same kind of product or service after all (a rival brand, a problem it solves).
+ * (A choice between the brief's different kinds and what is promoted was tried: it kept more posts
+ * of kinds the brief had not listed.)
  */
-export function secondLookPrompt(context, item, { brief = null } = {}) {
+export function secondLookPrompt(context, item, { brief = null, seeds = null } = {}) {
+  const ex = (seeds || contrastExamples(item, { context, brief })).map((e) => `- (promoted: ${e.promoted}) "${oneLine(e.text, 200)}" -> ${e.about === 'this' ? 'the same kind' : 'a different kind'}: ${e.why}`);
   return `${context}
-${fieldLine(brief)}
+${fieldLine(brief)}${ex.length ? `Examples from other businesses:\n${ex.join('\n')}\n` : ''}
 A ${item.where}: """${oneLine(item.text, 600)}"""${item.post ? `\n(It is a comment under this post: """${oneLine(item.post, 200)}""")` : ''}
 
 Is the writer asking about, choosing, or needing the same kind of product or service as what is promoted (any brand or provider counts), or do they have a problem it solves? Answer false when it is a different kind of product or service.
@@ -238,11 +293,13 @@ export async function fieldBrief(s, context, { ask, dir = DIR(), cache = true } 
 
 Describe the field of what is promoted above, to help decide which social media posts are about it.
 Answer with JSON only:
-{"field": "2 to 6 words", "related": ["15 to 25 short terms people use: kinds of product or service, well-known brands and rivals, problems it solves, everyday words"]}` }], { temperature: 0.2, maxTokens: 400, json: true });
+{"field": "2 to 6 words", "related": ["15 to 25 short terms people use: kinds of product or service, well-known brands and rivals, problems it solves, everyday words"], "different": ["5 to 10 related but different kinds of product or service that people may confuse with it, which it does not offer"]}` }], { temperature: 0.2, maxTokens: 550, json: true });
     const d = parseAgentJson(text) || {};
     const field = oneLine(d.field, 80);
     const related = [...new Set((Array.isArray(d.related) ? d.related : []).map((t) => oneLine(t, 40)).filter((t) => t && t.split(' ').length <= 5))].slice(0, LIMITS.related);
-    if (field) brief = { field, related };
+    const rel = new Set(related.map((t) => t.toLowerCase()));
+    const different = [...new Set((Array.isArray(d.different) ? d.different : []).map((t) => oneLine(t, 40)).filter((t) => t && t.split(' ').length <= 5 && !rel.has(t.toLowerCase())))].slice(0, 10);
+    if (field) brief = { field, related, ...(different.length ? { different } : {}) };
   } catch { /* no brief this time: the check works without it */ }
   if (cache && brief) writeJson(file, { key, ...brief, at: new Date().toISOString() });
   return brief;
@@ -265,6 +322,7 @@ export async function evalSets(sets, { models, plain = false, rag = false, verbo
     const st = llamaReady ? await llamaReady(s) : { ok: true };
     if (!st.ok) { log?.(`${model}: not scored: ${st.reason || 'Llama cannot be reached'}`); results.push({ model, error: st.reason || 'unreachable' }); continue; }
     let unanswered = 0;
+    const look = { keptLead: 0, keptNot: 0, droppedLead: 0, droppedNot: 0 };
     let right = 0; let total = 0; let leads = 0; let leadsKept = 0; let nots = 0; let notsDropped = 0;
     const t0 = Date.now();
     for (const set of sets) {
@@ -272,12 +330,14 @@ export async function evalSets(sets, { models, plain = false, rag = false, verbo
       const memory = rag ? { judged: posts.map((p) => ({ key: keyOf(p), text: p.text, lead: p.lead, by: 'agent' })), replies: [] } : { judged: [], replies: [] };
       const details = {};
       const r = await llamaReview(s, { context: reviewContext({ ...set.profile }), posts }, { ask: chat, log: null, plain, memory, briefCache: false, details });
-      if (verbose && details._brief) log?.(`    field brief: ${details._brief.field}; ${(details._brief.related || []).join(', ')}`);
+      if (verbose && details._brief) log?.(`    field brief: ${details._brief.field}; ${(details._brief.related || []).join(', ')}${details._brief.different?.length ? ` | different: ${details._brief.different.join(', ')}` : ''}`);
       const dropped = new Set(r.drop);
       unanswered += r.unclear || 0;
       let ok = 0;
       for (const p of posts) {
         const kept = !dropped.has(p.id);
+        const sec = details[p.id]?.second;
+        if (sec) look[`${sec}${p.lead ? 'Lead' : 'Not'}`]++;
         if (kept === p.lead) ok++;
         else if (verbose) { const d = details[p.id] || {}; log?.(`    wrong: ${p.lead ? 'a lead, dropped' : 'not a lead, kept'} [${d.who || '?'}/${d.about || '?'}${d.second ? `, 2nd look ${d.second}` : ''}] ${oneLine(p.text, 110)}`); }
         if (p.lead) { leads++; if (kept) leadsKept++; } else { nots++; if (!kept) notsDropped++; }
@@ -285,9 +345,12 @@ export async function evalSets(sets, { models, plain = false, rag = false, verbo
       right += ok; total += posts.length;
       log?.(`  ${model}${plain ? ' (plain)' : ''}${rag ? ' (rag)' : ''} ${set.name}: ${ok}/${posts.length} right`);
     }
-    const row = { model, plain, rag, right, total, unanswered, accuracy: right / (total || 1), leadsKept: leadsKept / (leads || 1), notLeadsDropped: notsDropped / (nots || 1), seconds: Math.round((Date.now() - t0) / 1000) };
+    const looked = look.keptLead + look.keptNot + look.droppedLead + look.droppedNot;
+    const withoutLook = { right: right + look.keptNot - look.keptLead, leadsKept: (leadsKept - look.keptLead) / (leads || 1) };
+    const row = { model, plain, rag, right, total, unanswered, look, withoutLook, accuracy: right / (total || 1), leadsKept: leadsKept / (leads || 1), notLeadsDropped: notsDropped / (nots || 1), seconds: Math.round((Date.now() - t0) / 1000) };
     results.push(row);
     log?.(`${model}${plain ? ' (plain)' : ''}${rag ? ' (rag)' : ''}: ${right}/${total} right (${Math.round(row.accuracy * 100)}%); leads kept ${Math.round(row.leadsKept * 100)}%; non-leads dropped ${Math.round(row.notLeadsDropped * 100)}%; ${row.seconds} s${unanswered ? `; ${unanswered} with no clear answer (kept)` : ''}`);
+    if (looked) log?.(`  second look: ${looked} posts; kept ${look.keptLead} leads and ${look.keptNot} others, dropped ${look.droppedLead} leads and ${look.droppedNot} others. Without it: ${withoutLook.right}/${total} right (${Math.round(withoutLook.right / (total || 1) * 100)}%), leads kept ${Math.round(withoutLook.leadsKept * 100)}%`);
   }
   return results;
 }

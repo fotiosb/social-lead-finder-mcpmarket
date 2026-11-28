@@ -167,27 +167,27 @@ test('keywordHits: any word order, simple endings, no false prefix hits on short
 });
 
 test('keywordHits: the keyword words must be close together, so loose matches are off-topic', () => {
-  const K = ['kitchen fitter', 'new kitchen cost'];
+  const K = ['solar installer', 'new solar cost'];
   const h = (t) => rank.keywordHits(t, K);
-  assert.deepEqual(h('How do I know if a kitchen worktop fitter in London is truly experienced?'), ['kitchen fitter']);
-  assert.deepEqual(h('How accurate is a kitchen cost calculator when planning a new kitchen renovation?'), ['new kitchen cost']);
-  assert.deepEqual(h('How much does a new kitchen installation cost in Oxfordshire?'), ['new kitchen cost']);
-  assert.deepEqual(h('How much does it cost to put in a new kitchen?'), ['new kitchen cost']);
-  assert.deepEqual(h('Is eating out or ordering delivery more cost-effective for New Yorkers than trying to cook in small kitchens?'), []);
-  assert.deepEqual(h('Should a restaurant owner expect their kitchen cooling costs to go up because of the new A2L refrigerant standards?'), []);
-  assert.deepEqual(h('Best kitchen fitters in Leeds?'), ['kitchen fitter']);
-  assert.deepEqual(h('#kitchenfitter life'), ['kitchen fitter']);
+  assert.deepEqual(h('How do I know if a solar panel installer in Phoenix is truly experienced?'), ['solar installer']);
+  assert.deepEqual(h('How accurate is a solar cost calculator when planning a new solar setup?'), ['new solar cost']);
+  assert.deepEqual(h('How much does a new solar installation cost in Tucson?'), ['new solar cost']);
+  assert.deepEqual(h('How much does it cost to put in a new solar system?'), ['new solar cost']);
+  assert.deepEqual(h('Is renting more cost-effective for New Yorkers than paying extra each month for solar on small roofs?'), []);
+  assert.deepEqual(h('Should a restaurant owner expect their solar maintenance costs to go up because of the new grid standards?'), []);
+  assert.deepEqual(h('Best solar installers in Phoenix?'), ['solar installer']);
+  assert.deepEqual(h('#solarinstaller life'), ['solar installer']);
 });
 
 test('keywordHits: plural keywords match the singular, and one-word keywords need a theme word', () => {
-  const K = ['kitchen fitter', 'new kitchen cost', 'kitchen design', 'cabinets', 'sinks'];
-  assert.deepEqual(rank.themeWords(K), ['kitchen']);
+  const K = ['solar installer', 'new solar cost', 'solar design', 'panels', 'batteries'];
+  assert.deepEqual(rank.themeWords(K), ['solar']);
   const h = (t) => rank.keywordHits(t, K);
-  assert.deepEqual(h('What is the best kitchen sink material?'), ['sinks'], 'plural keyword, singular in the post');
-  assert.deepEqual(h('Should I get new kitchen cabinet doors?'), ['cabinets']);
-  assert.deepEqual(h("Is Trump's cabinet the worst ever?"), [], 'another meaning: no theme word');
-  assert.deepEqual(h('Why does my sink smell?'), []);
-  assert.deepEqual(h('Which cabinets suit a small kitchen?'), ['cabinets']);
+  assert.deepEqual(h('What is the best solar battery brand?'), ['batteries'], 'plural keyword, singular in the post');
+  assert.deepEqual(h('Should I get new solar panel mounts?'), ['panels']);
+  assert.deepEqual(h('Is the expert panel on TV the worst ever?'), [], 'another meaning: no theme word');
+  assert.deepEqual(h('Why does my phone battery die so fast?'), []);
+  assert.deepEqual(h('Which panels suit a small solar roof?'), ['panels']);
   assert.deepEqual(rank.keywordHits('Which taxes do I owe?', ['taxes', 'bookkeeping for freelancers']), ['taxes'], 'no shared theme word: one-word keywords count alone');
   assert.equal(rank.singular('bodies'), 'body');
   assert.equal(rank.singular('taxes'), 'tax');
@@ -195,9 +195,9 @@ test('keywordHits: plural keywords match the singular, and one-word keywords nee
 });
 
 test('onTopic and tidyCounts: what the collectors keep, with counts as numbers', () => {
-  const terms = rank.topicTerms({ keywords: ['kitchen fitter'], offerings: ['kitchen design'] }, ['new kitchen cost']);
-  assert.deepEqual(terms, ['new kitchen cost', 'kitchen fitter', 'kitchen design']);
-  assert.equal(rank.onTopic({ platform: 'quora', text: 'Any tips on kitchen design for a small flat?' }, terms), true);
+  const terms = rank.topicTerms({ keywords: ['solar installer'], offerings: ['solar design'] }, ['new solar cost']);
+  assert.deepEqual(terms, ['new solar cost', 'solar installer', 'solar design']);
+  assert.equal(rank.onTopic({ platform: 'quora', text: 'Any tips on solar design for a small house?' }, terms), true);
   assert.equal(rank.onTopic({ platform: 'quora', text: 'Is eating out cheaper than cooking for New Yorkers?' }, terms), false);
   assert.equal(rank.onTopic({ platform: 'tiktok', text: '' }, terms), false, 'a video without a caption is dropped');
   assert.equal(rank.onTopic({ platform: 'reddit', text: '' }, terms), false);
@@ -240,19 +240,19 @@ test('scoreItem: plain statements are not leads, even with no replies', () => {
   assert.ok(say.score < cfg.minScore, `statement score ${say.score}`);
 });
 
-test('keywordHits: "kitchen fitter" is not "fitted kitchen" (a person who does it is not the thing done)', () => {
-  const k = ['kitchen fitter'];
-  assert.deepEqual(rank.keywordHits('Newly furnished 1 bedroom with a fitted kitchen, Nairobi', k), []);
-  assert.deepEqual(rank.keywordHits('Our kitchen fitting went well', k), []);
-  assert.deepEqual(rank.keywordHits('Any good kitchen fitters near Leeds?', k), ['kitchen fitter']);
+test('keywordHits: "solar installer" is not "installed solar" (a person who does it is not the thing done)', () => {
+  const k = ['solar installer'];
+  assert.deepEqual(rank.keywordHits('Newly built 3 bedroom house with installed solar, Phoenix', k), []);
+  assert.deepEqual(rank.keywordHits('Our solar installation went well', k), []);
+  assert.deepEqual(rank.keywordHits('Any good solar installers near Phoenix?', k), ['solar installer']);
 });
 
 test('asksFor: "price" or "quote" asks only in a short comment or inside a question', () => {
-  const long = 'Functionality should be considered in your renovation. Check the plumbing, electrics and ventilation. Storage matters too. Compare prices from several fitters before you decide, and think about lighting.';
+  const long = 'Roof orientation should be considered in your solar plan. Check the wiring, the inverter and the shading. Storage matters too. Compare prices from several installers before you decide, and think about batteries.';
   assert.equal(rank.asksFor('Price for that ?'), true);
   assert.equal(rank.asksFor(long), false, 'advice that mentions prices');
   assert.equal(rank.asksFor(`${long} What prices did you get?`), true, 'a question about prices');
-  assert.equal(rank.asksFor('Can anyone recommend a fitter?'), true);
+  assert.equal(rank.asksFor('Can anyone recommend an installer?'), true);
 });
 
 test('interest: praise, a positive word or wanting it counts; complaints and their own stories do not', () => {

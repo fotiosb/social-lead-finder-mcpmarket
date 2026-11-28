@@ -60,7 +60,8 @@ they read and write `./leadfinder/` there. Only `collect-browser.js` needs a pac
 | `draft.js` | local Llama only (optional) | `brief`/`save` for your drafts; `suggest`/`run` with Llama (the reply desk uses it too) |
 | `local-agent.js` | local Llama only (optional) | with `--agent llama`, the local model does the AI agent's checks and keyword steps (not run directly) |
 | `llama-setup.js` | GitHub (Ollama's releases) and Ollama on this computer, only after the user agrees | downloads, checks, installs and starts Ollama and the Llama model: `status`, `install --yes`, `chat` (the user talks to the model in a terminal), `stop` |
-| `llama-coach.js` | none (Ollama on this computer for `eval`) | better questions for the local Llama: field brief, the user's own similar decisions as examples, posted replies as voice examples: `status`, `eval --file` |
+| `llama-coach.js` | none (Ollama on this computer for `eval`) | better questions for the local Llama: field brief, the user's own similar decisions and the closest built-in cases as examples, posted replies as voice examples: `status`, `eval --file` |
+| `llama-cases.js` | none | the built-in library of judged posts the check retrieves its examples from |
 | `agentio.js` | none | reads the JSON files and answers an AI agent writes (not run directly) |
 | `review.js` | 127.0.0.1 only | review page (`--serve` saves marks live), `list`, `set` statuses |
 
@@ -87,8 +88,8 @@ is saved back to `config.json`, so read `leadfinder/config.json` again after a s
 1. **What they promote:** a sentence or two: what it is, who it is for, and where, if location
    matters. A name (business, brand or product) if they have one.
 2. **Products or services:** which ones should these conversations lead to?
-3. **Leads:** who is a good lead? For example "people asking which running shoes to buy" or
-   "homeowners planning a kitchen renovation in Leeds".
+3. **Leads:** who is a good lead? For example "people whose PC Wi-Fi is weak or keeps
+   dropping" or "gamers who need a Bluetooth adapter for their PC".
 4. **Subject matter:** what are those people talking about when they need you? Usually their
    problem, not your product name.
 5. **Exclusions:** words that mark competitors or other providers, for example "agency",
@@ -202,9 +203,9 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      **WHAT THE USER PROMOTES**, the products or services and **GOOD LEADS**, as saved from the
      form. That is the yardstick, not the keywords and not anything said earlier in the chat (the
      user may have changed it). Word matching can't judge meaning: read each post and each lead
-     against it. Drop the ones that are not real leads for it, for example "can I bathe my baby in
-     the kitchen sink" for a kitchen fitter, a running club's race results for a shoe shop, or a
-     seller's own advert:
+     against it. Drop the ones that are not real leads for it, for example "which travel adapter
+     do I need for the US" for a USB Wi-Fi adapter shop, news of the next Bluetooth version for a
+     Bluetooth adapter shop, or a seller's own advert:
      `node scripts/collect-browser.js report --drop p3,p8,c2` (a dropped post takes its leads with
      it; plain `report` when everything is fine). When unsure, keep it.
      **A comment is a real lead when its writer shows interest in the subject:** they ask for
@@ -212,10 +213,10 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      say they want or need it, or talk about the subject in general (an answer about choosing
      running shoes under a running-shoe question is a lead for a shoe shop). Drop a comment only
      when it is by a seller, a competitor or the post's own author, is an advert or spam, is
-     negative about the subject, or is about something else (a story about painting their living
-     room under a kitchen post). Keyword matching keeps one-word keywords ("sneakers") without
+     negative about the subject, or is about something else (a question about their phone bill
+     under a Wi-Fi adapter post). Keyword matching keeps one-word keywords ("dongle") without
      the shared word of the other keywords when you check the results, so drop the ones that use
-     the word in another sense ("Trump's cabinet" for "cabinets"). This opens both pages in
+     the word in another sense ("HDMI dongle" for "dongle"). This opens both pages in
      the Social Lead Finder window and remembers what you dropped (`leadfinder/off-topic.json`),
      so ranking never brings it back. `report --list` shows the run again (`--json` for data).
      Run `report` **in the background**: it keeps the reply desk open (step 7a) until the user
@@ -224,7 +225,7 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      the listing ends with **LEAD GOAL** too. Leads are the comment leads plus the posts marked
      `asks` (the post itself asks for something: a price, a recommendation, where to get it,
      how it works). Check the same way, and correct the marks where the words mislead, for example a
-     seller's rhetorical "How much do new cabinets cost?" you keep as a post but is not someone
+     seller's rhetorical "Wi-Fi dropping again?" you keep as a post but is not someone
      asking: `--not-asking p21` (or `--asking p9` for one that asks without the usual words),
      on the same `report` command as your drops.
      **With a lead goal there is no number of posts per platform.** Each platform is searched,
@@ -342,7 +343,7 @@ an agent never gets prompts. Other commands: `status` lists the logins while the
 
 **b) Web search (your own web search tool).** For each platform marked `web` and each keyword,
 search with the query the sweep printed, for example
-`site:linkedin.com/posts "kitchen fitter" after:2026-10-05`. If your tool has a domain filter
+`site:linkedin.com/posts "usb wifi adapter" after:2026-10-05`. If your tool has a domain filter
 (for example allowed domains), use it for the platform's domain instead of `site:`: some search
 tools ignore `site:`. Check that the results really are on that platform. Save each result list to
 `leadfinder/raw/<platform>-web-<n>.json` in this shape (keep every result's real link):
@@ -386,11 +387,12 @@ Each post's comments are saved with the post they belong to.
 Run `node scripts/rank.js ingest`. It merges every raw file (browser, web search and API alike),
 removes duplicates and posts by excluded authors, company pages and creators replying under
 their own posts, and drops **off-topic** posts: a keyword only counts when its words are close
-together in the post ("new kitchen cost" matches "cost of a new kitchen", not "...New Yorkers ...
-small kitchens"), plural or singular alike ("sinks" matches "kitchen sink"). A one-word keyword
+together in the post ("bluetooth adapter pc" matches "Bluetooth adapter for my PC", not "Bluetooth
+headphones ... on the PC ... the charging adapter"), plural or singular alike ("dongles" matches
+"Bluetooth dongle"). A one-word keyword
 also needs one of the business's theme words, the words shared by two or more of its multi-word
-keywords and offerings: with "kitchen fitter" and "new kitchen cost", "cabinets" matches "kitchen
-cabinet doors" but not "Trump's cabinet". Suggest multi-word keywords where you can. It then
+keywords and offerings: with "usb bluetooth adapter" and "bluetooth adapter for pc", "dongle" matches
+"Bluetooth dongle for my PC" but not "HDMI dongle for the TV". Suggest multi-word keywords where you can. It then
 scores each question on:
 
 - keyword and offering matches (with the post, for comments)
@@ -406,8 +408,8 @@ judge meaning, so **then check the new questions you have not checked yet**, suc
 results, yourself: run
 `node scripts/review.js list --status new --json --top 100` (add `--fresh` on a weekly sweep),
 read each one against what the user promotes and who a good lead is (step 1), and mark the
-ones that are not about that, for example a landlord weighing up roof repairs for a kitchen
-fitter, or a restaurant's cooling costs:
+ones that are not about that, for example a question about a router's admin password for a USB
+Wi-Fi adapter shop, or a car's Bluetooth stereo for a Bluetooth adapter shop:
 `node scripts/review.js set <id> <id> --status off-topic`. Off-topic posts are hidden from the
 lists, the drafts and the review page, and a later ingest never brings them back. When unsure,
 keep the post. Tell the user how many you marked and why, in one line.
@@ -582,16 +584,24 @@ What it does, and what it can't:
   JSON: who wrote it (a customer, a seller, people in the trade, other), what it is about (this
   kind of product or service, a nearby kind, other) and whether the post itself asks for
   something; then it runs `report` with the drops. A lead is a customer about this; a customer
-  about something else gets a second look on its own (a rival brand is the same kind of thing)
-  before it is dropped; an item with no clear answer is kept, for the user to
+  about something else gets a second look on its own (a rival brand is the same kind of thing;
+  a related but different kind is not) before it is dropped; an item with no clear answer is kept, for the user to
   judge on the pages; a post with a "?" is never marked as not asking. Llama's drops are left out
   of this run only: unlike the AI agent's, they are not remembered in `off-topic.json`, so a
   wrong drop is not hidden for good.
 - **Coached questions** (`llama-coach.js`, all on this computer, no other AI): once per profile
   Llama writes a short brief of the field (kinds of product, rivals, problems it solves), kept in
-  `leadfinder/llama-brief.json`; each check also shows it the user's own earlier decisions most
-  like the posts being judged (retrieved by word match), and examples of hard cases from other
-  fields (someone asking about a rival is a lead; another seller's advert is not).
+  `leadfinder/llama-brief.json`, with the related but different kinds it may be confused with;
+  each check also shows it the user's own earlier decisions most like the posts being judged
+  (retrieved by word match), and the closest cases from a built-in library of about 200 judged
+  posts for 48 kinds of business, products and services, local and online (`llama-cases.js`),
+  found by their words, by the kind of post (a question, a "which one is that?", a price, a
+  problem, an advert, trade talk, a job ad, news, a "why" question, a review or showcase) and by
+  how alike the business is: for every post, the closest lead and non-lead, and a case of every
+  kind of answer (someone asking about a rival is a lead; a seller's advert, a creator's review,
+  people of the trade, news, trivia, the same word in another sense and a nearby kind are not).
+  The answer form shows no filled-in answer (a small model copies one). The second look gets the
+  closest "same kind" and "different kind" cases.
 - **Learns** from the AI agent and the user, never from itself: when the AI agent runs the check
   (`report` after `REVIEW NEEDED`), what it kept and dropped; when the user brings a dropped
   post back (Restore), or marks a reply as posted, that post counts as a lead and the reply as

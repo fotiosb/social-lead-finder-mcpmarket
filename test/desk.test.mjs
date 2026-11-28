@@ -33,9 +33,9 @@ function serve(handler) {
 
 // a platform post page: the post's comment box, and a comment whose Reply button opens its own box
 const POST_PAGE = `<!doctype html><html><body>
-  <h1>Kitchen fitter recommendations in Leeds?</h1>
+  <h1>Piano teacher recommendations in Leeds?</h1>
   <textarea aria-label="Add a comment" id="main"></textarea>
-  <div class="c"><p>Can anyone recommend a kitchen fitter near Leeds? Ours quit halfway.</p>
+  <div class="c"><p>Can anyone recommend a piano teacher near Leeds? Ours moved away.</p>
     <button onclick="const t=document.createElement('textarea');t.id='under';t.setAttribute('aria-label','Write a reply');this.after(t);t.focus()">Reply</button></div>
   <button id="submit" onclick="document.body.dataset.sent='1'">Comment</button>
   </body></html>`;
@@ -43,8 +43,8 @@ const POST_PAGE = `<!doctype html><html><body>
 function runOf(base) {
   return {
     at: '2026-11-20T10:00:00.000Z', lines: ['Reddit: 1 of 25 posts'], commentsRead: 1, dropped: { posts: [], leads: [] },
-    posts: [{ id: 'p1', platform: 'reddit', url: `${base}/post`, text: 'Kitchen fitter recommendations in Leeds?', comments: 3, author: 'op' }],
-    leads: [{ id: 'c1', postId: 'p1', platform: 'reddit', text: 'Can anyone recommend a kitchen fitter near Leeds? Ours quit halfway.', author: 'sam', score: 8, reasons: ['asks for a recommendation'] }],
+    posts: [{ id: 'p1', platform: 'reddit', url: `${base}/post`, text: 'Piano teacher recommendations in Leeds?', comments: 3, author: 'op' }],
+    leads: [{ id: 'c1', postId: 'p1', platform: 'reddit', text: 'Can anyone recommend a piano teacher near Leeds? Ours moved away.', author: 'sam', score: 8, reasons: ['asks for a recommendation'] }],
   };
 }
 
@@ -82,7 +82,7 @@ test('reply desk: tick, write, the reply lands in the platform\'s own box (not s
     const work = await real.newPage();
     await work.setRequestInterception(true);
     work.on('request', (r) => r.respond({ status: 200, contentType: 'text/html', body: '<html><body>search</body></html>' }));
-    await work.goto('https://www.reddit.com/search/?q=kitchen');
+    await work.goto('https://www.reddit.com/search/?q=piano');
 
     const done = cb.runDesk({ browser, run: runOf(`http://127.0.0.1:${site.port}`), opts: {} });
     let tabs = [];
@@ -202,7 +202,7 @@ test('local Llama: says what is missing, downloads the model only through Ollama
     assert.equal(pulled, 'llama3.1:8b');
     assert.ok(seen.some((p) => p.pct === 50));
     assert.equal((await draft.llamaStatus(s)).status, 'ready');
-    const drafts = await draft.draftWithLlama(s, { platform: 'reddit', kind: 'post', text: 'Kitchen fitter recommendations?' }, 2);
+    const drafts = await draft.draftWithLlama(s, { platform: 'reddit', kind: 'post', text: 'Piano teacher recommendations?' }, 2);
     assert.deepEqual(drafts.map((d) => d.text), ['Get three written quotes first.', 'Get three written quotes first.']);
     const off = draft.loadSettings({ 'base-url': 'http://127.0.0.1:9/v1' });
     assert.equal((await draft.llamaStatus(off)).status, 'not-running');

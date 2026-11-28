@@ -45,8 +45,8 @@ For each item below decide:
 Items:
 ${items.map((i) => `[${i.id}] ${i.where}: ${clip(i.text, 400)}${i.post ? `\n    (a comment under this post: ${clip(i.post, 160)})` : ''}`).join('\n')}
 
-Answer with JSON only, one entry for every item, like this:
-{"items": [{"id": "${items[0]?.id || 'p1'}", "lead": true, "asks": false}]}`;
+Answer with JSON only, one entry for each of ${items.map((i) => i.id).join(', ')}, in this form (no answer is filled in for you):
+{"items": [{"id": "...", "lead": "...", "asks": "..."}]}`;
 }
 
 /** The model's verdicts: Map id -> {lead, asks} (true, false or null when unclear), for known ids only. */

@@ -30,11 +30,11 @@ function searchPage({ first = 5, more = 0, max = first, off = 0, onTopic = true 
   const list = document.getElementById('list'); let n = 0;
   function add(k) { for (let i = 0; i < k && n < ${max}; i++, n++) {
     const d = document.createElement('div'); d.style.height = '220px';
-    d.innerHTML = '<a href="/' + (${onTopic} ? 'How-much-does-a-new-kitchen-cost-' : 'Is-eating-out-cheaper-for-New-Yorkers-with-small-kitchens-') + q + '-' + n + '">'
-      + (${onTopic} ? 'How much does a new kitchen cost in Leeds, case ' + n + '?' : 'Is eating out cheaper than cooking for New Yorkers with small kitchens, case ' + n + '?')
+    d.innerHTML = '<a href="/' + (${onTopic} ? 'What-is-the-price-of-a-good-wifi-adapter-' : 'Is-the-wifi-on-trains-good-enough-') + q + '-' + n + '">'
+      + (${onTopic} ? 'What is the price of a good wifi adapter in Leeds, case ' + n + '?' : 'Is the wifi on trains good enough for remote work, or do I need a phone adapter at any price, case ' + n + '?')
       + '</a><div>' + (n % 2 ? 'No answer yet' : '2 answers') + '</div>';
     list.append(d); } }
-  for (let i = 0; i < ${off}; i++) { const d = document.createElement('div'); d.innerHTML = '<a href="/Should-restaurants-expect-kitchen-cooling-costs-to-rise-' + q + i + '">Should restaurants expect kitchen cooling costs to rise because of the new rules?</a><div>1 answer</div>'; list.append(d); }
+  for (let i = 0; i < ${off}; i++) { const d = document.createElement('div'); d.innerHTML = '<a href="/Will-cafes-pay-a-higher-price-for-the-wifi-' + q + i + '">Will cafes pay a higher price for the wifi now that every phone needs a travel adapter?</a><div>1 answer</div>'; list.append(d); }
   add(${first});
   addEventListener('scroll', () => { if (innerHeight + scrollY >= document.body.scrollHeight - 50) add(${more}); });
   </script></body></html>`;
@@ -43,12 +43,12 @@ function searchPage({ first = 5, more = 0, max = first, off = 0, onTopic = true 
 /** A Quora question page with its answers: one asks for a recommendation, one is plain chatter. */
 const QUESTION = `<!doctype html><html><body>
   <div class="q-box dom_annotate_question_answer_item_0"><a href="/profile/Sam-Lee">Sam Lee</a>
-    <div class="spacing_log_answer_content">Can anyone recommend a kitchen fitter near Leeds? How much did your new kitchen cost to fit?</div></div>
+    <div class="spacing_log_answer_content">Can anyone recommend a wifi adapter for a desktop near Leeds? What price did you pay for yours?</div></div>
   <div class="q-box dom_annotate_question_answer_item_1"><a href="/profile/Jo-Park">Jo Park</a>
     <div class="spacing_log_answer_content">We painted our living room last spring and it looked lovely.</div></div>
   </body></html>`;
 
-async function runWith(html, { target, idleMin = 10, keywords = ['new kitchen cost', 'kitchen fitter'], withComments = false, known = null, pageFor = null, ui = null, deadline = 0 }) {
+async function runWith(html, { target, idleMin = 10, keywords = ['wifi adapter price', 'usb wifi dongle'], withComments = false, known = null, pageFor = null, ui = null, deadline = 0 }) {
   const pp = require('puppeteer-core');
   const browser = await pp.launch({ headless: true, executablePath: exe, defaultViewport: { width: 1000, height: 700 } });
   try {
@@ -60,7 +60,7 @@ async function runWith(html, { target, idleMin = 10, keywords = ['new kitchen co
     const log = console.log; console.log = () => {};
     try {
       return await cb.runJobs({ browser, page, jobs, days: 30, scrolls: 1, pace: FAST, opts: {}, done: new Set(), sweepId: 'test', skipped: [], target, idleMin, terms: keywords,
-        withComments, cfg: { keywords, offerings: ['kitchen fitting'], minScore: 4 }, known, ui, deadline });
+        withComments, cfg: { keywords, offerings: ['usb wifi adapters'], minScore: 4 }, known, ui, deadline });
     } finally { console.log = log; }
   } finally { await browser.close(); }
 }
@@ -71,8 +71,8 @@ test('search loop: keeps scrolling until the platform has the posts wanted, then
   const items = saved(r);
   assert.equal(items.length, 12, "exactly the number wanted, never more");
   assert.match(r.lines[0], /Quora: 12 of 12 posts from 2 of 2 searches \(reached 12\); 6 off-topic left out/);
-  assert.ok(items.every((i) => /new kitchen cost/i.test(i.text)), 'off-topic questions are not saved');
-  assert.ok(items.some((i) => i.foundVia === 'kitchen fitter') && items.some((i) => i.foundVia === 'new kitchen cost'), 'the keywords share the target');
+  assert.ok(items.every((i) => /price of a good wifi adapter/i.test(i.text)), 'off-topic questions are not saved');
+  assert.ok(items.some((i) => i.foundVia === 'usb wifi dongle') && items.some((i) => i.foundVia === 'wifi adapter price'), 'the keywords share the target');
   assert.ok(items.every((i) => typeof i.comments === 'number'), 'answer counts are numbers');
   assert.equal(r.found.quora.length, items.length, 'the posts are handed back for the results page');
   assert.deepEqual([...new Set(items.map((i) => i.comments))].sort(), [0, 2]);
@@ -101,11 +101,11 @@ test('targetOf and idleOf keep the form numbers in range (idle at most 60 minute
 });
 
 test('comments: each post with answers is opened and the answers asking for the business are kept as leads', skipNoBrowser, async () => {
-  const r = await runWith(searchPage({ first: 4 }), { target: 4, keywords: ['new kitchen cost'], withComments: true });
+  const r = await runWith(searchPage({ first: 4 }), { target: 4, keywords: ['wifi adapter price'], withComments: true });
   assert.equal(r.found.quora.length, 4);
   assert.equal(r.commentsRead, 2, 'only the 2 posts with answers are opened');
   assert.equal(r.leads.length, 2, JSON.stringify(r.leads.map((l) => l.comment.text)));
-  assert.ok(r.leads.every((l) => /recommend a kitchen fitter/.test(l.comment.text) && l.comment.author === 'Sam Lee' && l.comment.score >= 4));
+  assert.ok(r.leads.every((l) => /recommend a wifi adapter/.test(l.comment.text) && l.comment.author === 'Sam Lee' && l.comment.score >= 4));
   const raw = JSON.parse(fs.readFileSync(r.saved.find((f) => /quora-comments-browser/.test(f)), 'utf8'));
   assert.equal(raw.posts.length, 2);
   assert.equal(raw.posts[0].response.comments.length, 2, 'all answers are saved; ranking scores them again');
@@ -134,10 +134,10 @@ test('lead goal: a round shows its progress on the form tab, searches in a new t
   const review = await import(pathToFileURL(path.join(SCRIPTS, 'review.js')).href);
   const pp = require('puppeteer-core');
   const html = searchPage({ first: 4, more: 4, max: 12 });
-  const r1 = await runWith(html, { target: 4, keywords: ['new kitchen cost'] });
+  const r1 = await runWith(html, { target: 4, keywords: ['wifi adapter price'] });
   const run1 = review.makeRun(r1, { review: 'agent', goal: { target: 5, maxHours: 2,
-    search: { platforms: ['quora'], keywords: ['new kitchen cost'], groups: [], days: 30, pace: 'normal', perPlatform: 3, idleMinutes: 5, scrolls: 1 } } });
-  fs.writeFileSync(path.join(ws.lf, 'config.json'), JSON.stringify({ business: { name: 'Oakline Kitchens', location: 'Leeds' }, keywords: ['new kitchen cost', 'kitchen fitter'], offerings: ['kitchen fitting'], minScore: 4 }));
+    search: { platforms: ['quora'], keywords: ['wifi adapter price'], groups: [], days: 30, pace: 'normal', perPlatform: 3, idleMinutes: 5, scrolls: 1 } } });
+  fs.writeFileSync(path.join(ws.lf, 'config.json'), JSON.stringify({ business: { name: 'Farsignal', location: 'Leeds' }, keywords: ['wifi adapter price', 'usb wifi dongle'], offerings: ['usb wifi adapters'], minScore: 4 }));
   const browser = await pp.launch({ headless: true, executablePath: exe, defaultViewport: { width: 1000, height: 700 } });
   const body = (u) => (/\/search\?/.test(u) ? html : new URL(u).pathname.length > 1 ? QUESTION : '<html><body>home</body></html>');
   // every tab the round opens gets the sample pages; the round's own form page is let through
@@ -162,7 +162,7 @@ test('lead goal: a round shows its progress on the form tab, searches in a new t
   assert.ok(out.posts.length >= 6 && out.posts.length <= 8, `with a lead goal there is no number per platform: the new posts of the search (up to 12 less the 4 of round 1), not 3; got ${out.posts.length}`);
   assert.ok(out.posts.every((p) => !run1.posts.some((q) => q.url === p.url)), 'round 1 posts are skipped');
   assert.deepEqual(out.posts.slice(0, 3).map((p) => p.id), ['p5', 'p6', 'p7']);
-  assert.equal(out.run.goal.plan.jobs['quora||new kitchen cost'].found, out.posts.length, 'the plan remembers what the search found');
+  assert.equal(out.run.goal.plan.jobs['quora||wifi adapter price'].found, out.posts.length, 'the plan remembers what the search found');
   assert.ok(out.leads.length >= 1 && out.leads.every((l) => /^c\d+$/.test(l.id) && out.posts.some((p) => p.id === l.postId)), 'comment leads of the new posts, with ids');
   assert.equal(out.run.goal.rounds, 2);
   assert.ok(seen.some((t) => /Lead goal: 4 of 5 leads/.test(t)), 'the progress page shows the goal (the four questions found so far ask: they count)');
@@ -180,8 +180,8 @@ test('verification check: once completed, the keywords that found nothing before
   const CHECK = '<html><head><title>Just a moment...</title></head><body>Verify you are human</body></html>';
   const pageFor = () => { n++; if (cleared) return searchPage({ first: 3 }); return n === 1 ? '<html><body>loading</body></html>' : CHECK; };
   const ui = { stopped: () => false, skipped: () => false, async wall(p, kind) { assert.equal(kind, 'check'); cleared = true; return 'retry'; } };
-  const r = await runWith(null, { target: 20, keywords: ['new kitchen cost', 'kitchen fitter'], pageFor, ui });
+  const r = await runWith(null, { target: 20, keywords: ['wifi adapter price', 'usb wifi dongle'], pageFor, ui });
   const items = saved(r);
-  assert.ok(items.some((i) => i.foundVia === 'new kitchen cost'), 'the first keyword was searched again after the check');
-  assert.ok(items.some((i) => i.foundVia === 'kitchen fitter'));
+  assert.ok(items.some((i) => i.foundVia === 'wifi adapter price'), 'the first keyword was searched again after the check');
+  assert.ok(items.some((i) => i.foundVia === 'usb wifi dongle'));
 });

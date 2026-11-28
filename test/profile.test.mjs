@@ -34,10 +34,10 @@ async function inPage(url, html, fn, arg, after) {
 }
 
 test('profile: the form shows what is promoted, older settings filled in, and saves it back', () => {
-  const old = { business: { name: 'Oakline Kitchens', location: 'Leeds' }, offerings: ['kitchen fitting', 'kitchen design'] };
+  const old = { business: { name: 'Brightroof Solar', location: 'Phoenix' }, offerings: ['solar panel installation', 'home batteries'] };
   const p = pr.profileOf(old);
-  assert.equal(p.description, 'Oakline Kitchens: kitchen fitting, kitchen design');
-  assert.deepEqual(p.offerings, ['kitchen fitting', 'kitchen design']);
+  assert.equal(p.description, 'Brightroof Solar: solar panel installation, home batteries');
+  assert.deepEqual(p.offerings, ['solar panel installation', 'home batteries']);
   assert.match(pr.checkProfile({ description: 'shoes' }).error, /Describe what you are promoting/);
   const ok = pr.checkProfile({ name: ' Stride ', description: 'Running shoes for everyday runners, sold online', leads: 'people asking which running shoes to buy', offerings: 'running shoes, trail shoes,' });
   assert.deepEqual(ok.profile.offerings, ['running shoes', 'trail shoes']);
@@ -58,7 +58,7 @@ test('profile: the drafts and the agent are told what is promoted, in words that
   assert.match(sys, /What is promoted: Running shoes sold online/);
   assert.match(sys, /Products or services: running shoes/);
   assert.match(sys, /Good leads: new runners/);
-  assert.doesNotMatch(sys, /works for the business|fitter/i);
+  assert.doesNotMatch(sys, /works for the business|installer/i);
 });
 
 test('keyword ideas: quick ones from the description, without the keywords already chosen', () => {

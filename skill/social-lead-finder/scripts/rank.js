@@ -39,7 +39,7 @@ function matches(re, text) {
 
 // Keyword = its main words, in any order with simple endings ("freelance taxes" ~ "freelancer ... taxes"),
 // and close together: each next word of the keyword is at most MAX_GAP other words away, not counting
-// small words ("new kitchen cost" ~ "cost of a new kitchen", but not "...New Yorkers ... small kitchens").
+// small words ("bluetooth adapter pc" ~ "Bluetooth adapter for my PC", not "Bluetooth headphones ... the PC ... the charging adapter").
 // Or the keyword written as one hashtag word ("lip filler" ~ "#lipfiller"). Far-apart words are off-topic.
 const STOP = new Set(['and', 'for', 'the', 'with', 'from', 'your', 'you', 'how', 'what', 'best', 'near', 'into', 'about']);
 const SMALL = new Set([...STOP, 'a', 'an', 'to', 'of', 'in', 'on', 'at', 'by', 'or', 'if', 'it', 'its', 'is', 'are', 'was', 'be', 'my', 'our', 'i', 'me', 'we',
@@ -49,7 +49,7 @@ const SMALL = new Set([...STOP, 'a', 'an', 'to', 'of', 'in', 'on', 'at', 'by', '
 export const ASKS = /\b(?:can|could) (?:any|some)one\b|\bdoes anyone\b|\banyone (?:know|recommend|got|have|used)\b|\brecommend(?:ation)?s?\b|\blooking for\b|\bneed (?:a|an|one|someone|help|to find)\b|\bhow much (?:did|does|do|would|was|is|are|for|to)\b|\bwhat (?:did|does|do|would) (?:it|that|this|yours|they) cost\b|\bwhere (?:did|can|do|could|would) (?:you|i|we)\b|\bwho (?:did|do|does|fitted|made|installed) (?:you|yours|your|it|this)\b|\bdm me\b|\bwant (?:one|this|that|the same)\b/i;
 /**
  * A post asks for something itself when it uses the same words as a comment lead, or opens with a
- * question ("How much does a new kitchen installation cost in Oxfordshire?"). Such posts count as
+ * question ("Which USB Wi-Fi adapter gets a signal through two walls?"). Such posts count as
  * leads too (the lead goal); sellers' rhetorical questions are for the AI agent's check to drop.
  */
 export function postAsks(text) {
@@ -89,21 +89,21 @@ export const MAX_GAP = 2;
 const stem = (w) => (w.length > 5 ? w.replace(/(ies|es|s|ing|ed|ers|er)$/, '') : w);
 /** "sinks" -> "sink", "taxes" -> "tax", "bodies" -> "body"; "glass" and short words stay. */
 export const singular = (w) => (w.length <= 3 ? w : /ies$/.test(w) ? `${w.slice(0, -3)}y` : /(ches|shes|sses|xes|zes)$/.test(w) ? w.slice(0, -2) : /[^su]s$/.test(w) ? w.slice(0, -1) : w);
-/** The same word in singular or plural, or with a simple ending ("fitter" ~ "fitters", "sinks" ~ "sink"; not "fitter" ~ "fitted"). */
+/** The same word in singular or plural, or with a simple ending ("adapter" ~ "adapters", "dongles" ~ "dongle"; not "installer" ~ "installed"). */
 const sameWord = (w, tok) => {
   const b = singular(tok); const st = stem(tok);
   if (w === tok || w === b || w === `${b}s` || w === `${b}es` || (b.endsWith('y') && w === `${b.slice(0, -1)}ies`)) return true;
   if (st.length < 4 || !w.startsWith(st)) return false;
-  // a person who does it ("fitter") is not the thing done ("fitted", "fitting"): only fitter / fitters
+  // a person who does it ("installer") is not the thing done ("installed", "installing"): only installer / installers
   return /^ers?$/.test(tok.slice(st.length)) ? /^ers?$/.test(w.slice(st.length)) : true;
 };
 const tokensOf = (k) => (k.match(/[\p{L}\p{N}]+/gu) || []).filter((w) => !STOP.has(w));
 
 /**
  * The business's theme words: words that appear in two or more of its multi-word keywords and
- * offerings ("kitchen" in "kitchen fitter" and "new kitchen cost"). A one-word keyword only counts
- * when the post also has a theme word, so "cabinets" finds "kitchen cabinet doors" but not
- * "Trump's cabinet". With no shared word, one-word keywords count on their own.
+ * offerings ("bluetooth" in "usb bluetooth adapter" and "bluetooth adapter for pc"). A one-word keyword
+ * only counts when the post also has a theme word, so "dongle" finds "Bluetooth dongle for my PC"
+ * but not "HDMI dongle for the TV". With no shared word, one-word keywords count on their own.
  */
 export function themeWords(keywords) {
   const seen = new Map();
