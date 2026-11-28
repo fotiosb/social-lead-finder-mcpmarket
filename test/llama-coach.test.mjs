@@ -86,8 +86,6 @@ test('case retrieval: the closest cases by words, kind of post and business, eve
   assert.deepEqual([...kinds].sort(), ['customer-not', 'customer-this', 'other', 'seller', 'trade'], 'every kind of answer');
   assert.ok(coach.libraryExamples([{ text: 'x' }], { library, max: 3 }).length <= 3);
   assert.deepEqual(coach.libraryExamples([], { library }), []);
-  const two = coach.contrastExamples({ text: 'Which laptop should I get, or fix the old one?' }, { context: ctx, library, each: 1 });
-  assert.deepEqual(two.map((c) => c.about), ['this', 'nearby'], 'second look: one of the same kind, one of a nearby kind');
 });
 
 test('coached prompts: the closest library cases, the user\'s decisions and the kinds that are only nearby', () => {
@@ -99,17 +97,13 @@ test('coached prompts: the closest library cases, the user\'s decisions and the 
   assert.match(q, /Examples from other businesses, judged the same way:\n- \(promoted: [^)]+\) "[^"]+" -> who \w+, about \w+: /);
   const fixed = coach.coachedReviewPrompt('ctx', items, { seeds: [{ promoted: 'a bakery', text: 'Cake for Saturday?', who: 'customer', about: 'this', why: 'wants to buy' }] });
   assert.equal((fixed.match(/\(promoted: /g) || []).length, 1, 'fixed cases instead of retrieval');
-  const second = coach.secondLookPrompt('What is promoted: USB Bluetooth adapters.', items[0], { brief });
-  assert.match(second, /Examples from other businesses:\n[^]*-> the same kind[^]*-> a different kind/);
 });
 
 test('reading the coached answer: who and about (or a plain lead yes/no); anything else is unclear', () => {
   const r = coach.readCoached('{"items": [{"id": "p1", "who": "customer", "about": "this", "asks": "yes"}, {"id": "p2", "who": "seller", "about": "this"}, {"id": "p3", "who": "customer", "about": "nearby"},'
     + ' {"id": "p4", "lead": false}, {"id": "p5", "who": "buyer", "about": "this"}, {"id": "p6", "who": "customer", "about": "this"}]}', ['p1', 'p2', 'p3', 'p4', 'p5']);
-  const got = Object.fromEntries([...r].map(([k, v]) => [k, [v.lead, v.look, v.asks]]));
-  assert.deepEqual(got, { p1: [true, false, true], p2: [false, false, null], p3: [false, true, null], p4: [false, false, null], p5: [null, false, null] });
-  assert.equal(coach.readSecondLook('{"same": "true"}'), true);
-  assert.equal(coach.readSecondLook('nothing'), null);
+  const got = Object.fromEntries([...r].map(([k, v]) => [k, [v.lead, v.asks]]));
+  assert.deepEqual(got, { p1: [true, true], p2: [false, null], p3: [false, null], p4: [false, null], p5: [null, null] });
   assert.ok(coach.cues('which tent is this? looks great').includes('_same'));
 });
 
@@ -203,4 +197,20 @@ test('eval: right answers per model, leads kept and non-leads dropped are counte
   const fakeReview = async (s, { posts }, o) => ({ drop: posts.filter((p) => /SALE|trainers/.test(p.text)).map((p) => p.id), asking: [], notAsking: [], unclear: 0, o });
   const res = await coach.evalSets(sets, { models: ['m'], log: null, deps: { draft: { loadSettings: (o) => ({ llm: { model: o.model } }), chat: null }, agent: { llamaReview: fakeReview }, profile: { reviewContext: () => 'ctx' } } });
   assert.deepEqual({ right: res[0].right, total: res[0].total, leadsKept: res[0].leadsKept, notLeadsDropped: res[0].notLeadsDropped }, { right: 2, total: 3, leadsKept: 0.5, notLeadsDropped: 1 });
+});
+
+test('eval: with --out, a stopped run started again skips the sets it already scored', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'slf-eval-'));
+  try {
+    const out = path.join(dir, 'scores.jsonl');
+    const sets = ['a', 'b'].map((name) => ({ name, profile: {}, items: [{ text: `${name} which one?`, lead: true }, { text: `${name} SALE`, lead: false }] }));
+    let calls = 0;
+    const fakeReview = async (s, { posts }) => { calls++; return { drop: posts.filter((p) => /SALE/.test(p.text)).map((p) => p.id), asking: [], notAsking: [], unclear: 0 }; };
+    const deps = { draft: { loadSettings: (o) => ({ llm: { model: o.model } }), chat: null }, agent: { llamaReview: fakeReview }, profile: { reviewContext: () => 'ctx' } };
+    await coach.evalSets(sets.slice(0, 1), { models: ['m'], log: null, deps, out });
+    const res = await coach.evalSets(sets, { models: ['m'], log: null, deps, out });
+    assert.equal(calls, 2, 'set a was not checked again');
+    assert.deepEqual([res[0].right, res[0].total, res[0].leadsKept, res[0].notLeadsDropped], [4, 4, 1, 1]);
+    assert.equal(fs.readFileSync(out, 'utf8').trim().split('\n').length, 2);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

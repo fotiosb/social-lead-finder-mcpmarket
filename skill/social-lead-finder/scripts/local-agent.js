@@ -11,7 +11,7 @@
 import { loadSettings, chat, check } from './draft.js';
 import { parseAgentJson } from './agentio.js';
 import { startInstalled, adoptServer } from './llama-setup.js';
-import { loadMemory, similarDecisions, coachedReviewPrompt, secondLookPrompt, readCoached, readSecondLook, isQuestion, fieldBrief } from './llama-coach.js';
+import { loadMemory, similarDecisions, coachedReviewPrompt, readCoached, isQuestion, fieldBrief } from './llama-coach.js';
 
 /** Items per question: small models judge a few at a time far better than a long list. */
 export const BATCH = 8;
@@ -28,11 +28,21 @@ export const SYSTEM = 'You help a business owner find people online who could be
 /** The Llama settings (draft.js: llm.baseUrl, llm.model; Ollama on this computer by default). */
 export const llamaSettings = (opts = {}) => loadSettings(opts);
 /** {ok, reason} for the model at llm.baseUrl; an installed Ollama that is not running is started first. */
-export async function llamaReady(s, { start = startInstalled, adopt = adoptServer } = {}) {
-  const st = await check(s);
-  if (st.ok || !/cannot reach/.test(st.reason || '')) { await adopt(); return st; } // left by an ended run: stopped when this one ends
+export async function llamaReady(s, { start = startInstalled, adopt = adoptServer, wait = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  let st = await check(s);
+  if (st.ok || !/cannot reach/.test(st.reason || '')) {
+    if (await adopt() || seenUp.has(s.llm?.baseUrl)) { seenUp.add(s.llm?.baseUrl); return st; } // left by an ended run: stopped when this one ends
+    // a server this run can't take over: the user's own, or one a run that just ended is stopping
+    // (it stops it without waiting): looked at again once, and started when it has gone
+    await wait(2000);
+    st = await check(s);
+    if (st.ok || !/cannot reach/.test(st.reason || '')) { seenUp.add(s.llm?.baseUrl); return st; }
+  }
   return (await start(s)) ? check(s) : st;
 }
+const seenUp = new Set(); // servers this process has found up and staying up
+/** A question that failed because the server is gone (stopped by a run that just ended, or closed). */
+const serverGone = (e) => /ECONNREFUSED|ECONNRESET|fetch failed|cannot reach/i.test(`${e?.cause?.code || ''} ${e?.message || ''}`);
 
 // --------------------------------------------------------------- the check ----
 export function reviewPrompt(context, items) {
@@ -66,12 +76,12 @@ export function readReview(text, ids) {
  * notAsking} (ids), and how many got no clear answer (those are kept: the user judges them).
  * Coached (llama-coach.js): the field brief, the user's own similar decisions and other fields'
  * examples go into each question; Llama says who wrote each item (customer, seller, trade, other)
- * and what it is about (this kind of thing, a nearby kind, other). A lead is a customer about this;
- * a customer about something else gets a second look, alone, before it is dropped. A post with a
- * "?" is never marked as not asking.
+ * and what it is about (this kind of thing, a nearby kind, other). A lead is a customer about this.
+ * (A second look at customers about something else was tried: on 276 tuning posts it saved 1 lead
+ * and wrongly kept 27 others.) A post with a "?" is never marked as not asking.
  * `plain`: the first, uncoached question (yes/no per item), kept for comparisons (llama-coach.js eval).
  */
-export async function llamaReview(s, { context, posts = [], leads = [], postsById = {} }, { ask = chat, log = console.log, plain = false, memory = null, dir, briefCache = true, details = null } = {}) {
+export async function llamaReview(s, { context, posts = [], leads = [], postsById = {} }, { ask = chat, log = console.log, plain = false, memory = null, dir, briefCache = true, details = null, ready = llamaReady } = {}) {
   const items = [
     ...posts.map((p) => ({ id: p.id, where: `${p.platform} post`, text: p.text, url: p.url, isPost: true, had: !!p.asks })),
     ...leads.map((l) => ({ id: l.id, where: `${l.platform} comment`, text: l.text, url: l.url, post: postsById[l.postId]?.text })),
@@ -91,23 +101,18 @@ export async function llamaReview(s, { context, posts = [], leads = [], postsByI
       let text = '';
       try {
         text = await ask(s, [{ role: 'system', content: SYSTEM }, { role: 'user', content: prompt }], { temperature: plain ? 0.1 : 0, maxTokens: plain ? 80 + 40 * batch.length : 80 + 45 * batch.length, json: !plain });
-      } catch (e) { log?.(`  Llama did not answer (${e.message.split('\n')[0]})${attempt ? '' : '; asking again'}`); continue; }
+      } catch (e) {
+        log?.(`  Llama did not answer (${e.message.split('\n')[0]})${attempt ? '' : '; asking again'}`);
+        if (!attempt && serverGone(e)) { seenUp.delete(s.llm?.baseUrl); await ready(s).catch(() => {}); } // started again first
+        continue;
+      }
       for (const [k, v] of plain ? readReview(text, ids) : readCoached(text, ids)) if (!got.has(k) || got.get(k).lead === null) got.set(k, v);
     }
     for (const it of batch) {
       const r = got.get(it.id);
       if (details) details[it.id] = { lead: r?.lead ?? null, who: r?.who || '', about: r?.about || '' };
       if (!r || r.lead === null) { unclear++; continue; } // no clear answer: kept, the user judges it on the pages
-      if (r.lead === false) {
-        let out = true;
-        if (r.look) { // a customer about something else? a second look, alone: kept when it is the same kind after all
-          try {
-            out = readSecondLook(await ask(s, [{ role: 'system', content: SYSTEM }, { role: 'user', content: secondLookPrompt(context, it, { brief }) }], { temperature: 0, maxTokens: 40, json: true })) !== true;
-          } catch { out = false; }
-          if (details) details[it.id].second = out ? 'dropped' : 'kept';
-        }
-        if (out) { drop.push(it.id); continue; }
-      }
+      if (r.lead === false) { drop.push(it.id); continue; }
       const q = !plain && isQuestion(it.text);
       if (it.isPost && (r.asks === true || q) && !it.had) asking.push(it.id);
       if (it.isPost && r.asks === false && !q && it.had) notAsking.push(it.id);

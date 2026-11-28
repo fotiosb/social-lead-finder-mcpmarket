@@ -531,8 +531,10 @@ There is no free marketing fine-tune of Llama 3.1 8B worth using. The best-known
 fine-tune, `ajindal/llama3.1-storm:8b`, judged leads worse than the stock model with this
 skill's questions (74% against 82% right on 76 labelled posts from three businesses), so the
 stock model stays the default. `qwen3:8b` (another free 8B model, with its "thinking" turned off,
-which the tool does for any such model) tied with it (82%, the same mistakes) and was about 15%
-slower; its drafts were as good. To compare models on the user's own posts, without any other AI:
+which the tool does for any such model) was tested with the same coached questions on 347
+labelled posts it had never been tuned on (303 from 18 kinds of business, 44 real posts): it got
+81% right against 84% for `llama3.1:8b`, kept fewer real leads (92% against 94%) and was as fast,
+so `llama3.1:8b` is the default. To compare models on the user's own posts, without any other AI:
 `node scripts/llama-coach.js eval --file labeled.json --models llama3.1:8b,<other> [--verbose]`
 (the file: `[{"name", "profile": {"business": {...}, "offerings": [...], "leadProfile"}, "items":
 [{"text", "platform", "lead": true|false}]}]`), then set `llm.model` to the winner.
@@ -583,10 +585,9 @@ What it does, and what it can't:
 - **Checks** every post and comment lead against what the user promotes, five at a time, as
   JSON: who wrote it (a customer, a seller, people in the trade, other), what it is about (this
   kind of product or service, a nearby kind, other) and whether the post itself asks for
-  something; then it runs `report` with the drops. A lead is a customer about this; a customer
-  about something else gets a second look on its own (a rival brand is the same kind of thing;
-  a related but different kind is not) before it is dropped; an item with no clear answer is kept, for the user to
-  judge on the pages; a post with a "?" is never marked as not asking. Llama's drops are left out
+  something; then it runs `report` with the drops. A lead is a customer about this (a rival
+  brand is the same kind of thing; a related but different kind is not); an item with no clear
+  answer is kept, for the user to judge on the pages; a post with a "?" is never marked as not asking. Llama's drops are left out
   of this run only: unlike the AI agent's, they are not remembered in `off-topic.json`, so a
   wrong drop is not hidden for good.
 - **Coached questions** (`llama-coach.js`, all on this computer, no other AI): once per profile
@@ -600,8 +601,7 @@ What it does, and what it can't:
   how alike the business is: for every post, the closest lead and non-lead, and a case of every
   kind of answer (someone asking about a rival is a lead; a seller's advert, a creator's review,
   people of the trade, news, trivia, the same word in another sense and a nearby kind are not).
-  The answer form shows no filled-in answer (a small model copies one). The second look gets the
-  closest "same kind" and "different kind" cases.
+  The answer form shows no filled-in answer (a small model copies one).
 - **Learns** from the AI agent and the user, never from itself: when the AI agent runs the check
   (`report` after `REVIEW NEEDED`), what it kept and dropped; when the user brings a dropped
   post back (Restore), or marks a reply as posted, that post counts as a lead and the reply as

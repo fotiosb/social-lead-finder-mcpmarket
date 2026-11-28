@@ -114,7 +114,7 @@ const CONTEXT = 'WHAT THE USER PROMOTES: a low-cost endpoint protection system';
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'coach-'));
 const BRIEF_ASK = /You describe fields/;
 
-test('Llama check: who wrote it and what about; a customer about something else gets a second look; unclear answers keep the item; asking marks follow "?"', async () => {
+test('Llama check: who wrote it and what about; a customer about a nearby kind is dropped; unclear answers keep the item; asking marks follow "?"', async () => {
   const posts = [{ id: 'p1', platform: 'quora', text: 'Which antivirus is best for a small office?' }, { id: 'p2', platform: 'quora', text: 'Endpoint the movie review' },
     { id: 'p3', platform: 'facebook', text: 'Our new EDR is on sale, DM me', asks: true }, { id: 'p4', platform: 'facebook', text: 'Anyone used Bitdefender?' },
     { id: 'p5', platform: 'quora', text: 'Is antiviral medicine safe in pregnancy?' }, { id: 'p6', platform: 'quora', text: 'Finally set up EDR on all our laptops', asks: true }];
@@ -123,7 +123,6 @@ test('Llama check: who wrote it and what about; a customer about something else 
   const ask = async (s, messages, o) => {
     asked.push(messages[1].content); opts.push(o);
     if (BRIEF_ASK.test(messages[0].content)) return '{"field": "endpoint security software", "related": ["antivirus", "Bitdefender", "ransomware"]}';
-    if (/same kind of product/.test(messages[1].content) && !/^Items:/m.test(messages[1].content)) return /Bitdefender\?/.test(messages[1].content) ? '{"same": true}' : '{"same": false}';
     if (asked.filter((a) => /^Items:/m.test(a)).length === 1) {
       return '```json\n{"items": [{"id": "p1", "who": "customer", "about": "this", "asks": true}, {"id": "p2", "who": "other", "about": "other"}, {"id": "p3", "who": "seller", "about": "this", "asks": "no"},'
         + ' {"id": "p4", "who": "Customer", "about": "nearby", "asks": false}, {"id": "p5", "who": "customer", "about": "other"}, {"id": "c1", "who": "maybe"}, {"id": "p99", "who": "other", "about": "other"}]}\n```';
@@ -134,10 +133,10 @@ test('Llama check: who wrote it and what about; a customer about something else 
   const dir = tmpDir();
   try {
     const r = await la.llamaReview({ llm: { model: 'm' } }, { context: CONTEXT, posts, leads, postsById: { p1: posts[0] } }, { ask, log: null, dir });
-    assert.deepEqual(r, { drop: ['p2', 'p3', 'p5'], asking: ['p1', 'p4'], notAsking: ['p6'], unclear: 1 }, 'p4 names a rival: kept after the second look; it asks ("?")');
+    assert.deepEqual(r, { drop: ['p2', 'p3', 'p4', 'p5'], asking: ['p1'], notAsking: ['p6'], unclear: 1 });
     const review = asked.filter((a) => /^Items:/m.test(a));
     assert.equal(review.length, 3, 'two batches (five, then two); the second asked again once for its unclear ones');
-    assert.equal(asked.filter((a) => /same kind of product/.test(a) && !/^Items:/m.test(a)).length, 2, 'a second look for each customer about something else');
+    assert.equal(asked.length, 4, 'the brief, then the check questions only: no second look');
     assert.match(review[0], /WHAT THE USER PROMOTES: a low-cost endpoint protection system/);
     assert.match(review[0], /The field: endpoint security software\. Also part of it: antivirus, Bitdefender, ransomware\./);
     assert.match(review[0], /Asking about another brand or provider still counts: they are choosing/);
@@ -257,4 +256,41 @@ test('Llama over HTTP: an OpenAI-compatible server on this computer (like Ollama
     assert.equal(seen.filter((m) => m.response_format).length, 1, 'refused once, then never sent again');
     await assert.rejects(la.llamaReview({ llm: { baseUrl: 'https://api.example.com/v1', model: 'x', timeoutSec: 5 } }, { context: CONTEXT, posts: [{ id: 'p1', platform: 'quora', text: 'a' }] }, { log: null, dir }).then((x) => { if (x.unclear) throw new Error('not local'); }), /not local/, 'a server on the internet is refused: the item stays unchecked');
   } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Llama ready: a server a run that just ended is stopping is looked at again, and started when it has gone', async () => {
+  const server = http.createServer((req, res) => res.end(JSON.stringify({ data: [{ id: 'llama3.1:8b' }] })));
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const s = { llm: { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, model: 'llama3.1:8b', timeoutSec: 5 } };
+  let started = 0; let waited = 0;
+  const st = await la.llamaReady(s, { adopt: async () => false, wait: async () => { waited++; server.closeAllConnections(); await new Promise((r) => server.close(r)); }, start: async () => { started++; return false; } });
+  assert.equal(waited, 1);
+  assert.equal(started, 1, 'gone after the second look: started again');
+  assert.equal(st.ok, false);
+  // a server that stays up (the user's own) is looked at again only once per run
+  const own = http.createServer((req, res) => res.end(JSON.stringify({ data: [{ id: 'llama3.1:8b' }] })));
+  await new Promise((r) => own.listen(0, '127.0.0.1', r));
+  try {
+    const s2 = { llm: { ...s.llm, baseUrl: `http://127.0.0.1:${own.address().port}/v1` } };
+    waited = 0;
+    const opts = { adopt: async () => false, wait: async () => { waited++; }, start: async () => { started++; return false; } };
+    assert.equal((await la.llamaReady(s2, opts)).ok, true);
+    assert.equal((await la.llamaReady(s2, opts)).ok, true);
+    assert.equal(waited, 1);
+  } finally { own.closeAllConnections(); own.close(); }
+});
+
+test('Llama check: a server that went away during the check is started again before asking again', async () => {
+  let calls = 0; let readied = 0;
+  const ask = async (s, messages) => {
+    if (BRIEF_ASK.test(messages[0].content)) return '{"field": "endpoint security software", "related": []}';
+    if (++calls === 1) { const e = new TypeError('fetch failed'); e.cause = { code: 'ECONNREFUSED' }; throw e; }
+    return '{"items": [{"id": "p1", "who": "customer", "about": "this"}]}';
+  };
+  const dir = tmpDir();
+  try {
+    const r = await la.llamaReview({ llm: { model: 'm' } }, { context: CONTEXT, posts: [{ id: 'p1', platform: 'quora', text: 'Which antivirus?' }] }, { ask, log: null, dir, ready: async () => { readied++; return { ok: true }; } });
+    assert.equal(readied, 1);
+    assert.deepEqual(r, { drop: [], asking: ['p1'], notAsking: [], unclear: 0 });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

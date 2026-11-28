@@ -9,8 +9,7 @@
 //   - retrieval from a built-in library of judged posts from many kinds of business (llama-cases.js):
 //     the cases most like each post (its words and its kind: a question, a price, an advert, people
 //     of the trade, news...) and most like what is promoted, with every kind of answer shown;
-//   - a 0-3 fit score with a short reason first, and a second look before anything is dropped
-//     (local-agent.js);
+//   - who wrote each post and what it is about (local-agent.js);
 //   - replies the user actually posted, as voice examples for new drafts (draft.js).
 // Llama's own verdicts are never learnt from: only the AI agent's and the user's.
 // Files: leadfinder/llama-memory.json (decisions and posted replies), leadfinder/llama-brief.json.
@@ -190,12 +189,6 @@ export function libraryExamples(items, { context = '', brief = null, library = L
   return [...chosen.entries()].sort((p, q) => q[1] - p[1]).slice(0, max).map(([i]) => library[i]);
 }
 
-/** For the second look: the closest cases of a customer asking about this kind, and about a nearby kind. */
-export function contrastExamples(item, { context = '', brief = null, library = LIBRARY, each = 2 } = {}) {
-  const ex = libraryExamples([item], { context, brief, library: library.filter((c) => c.who === 'customer'), max: 40, perItem: 2 * each });
-  return [...ex.filter((c) => c.about === 'this').slice(0, each), ...ex.filter((c) => c.about !== 'this').slice(0, each)];
-}
-
 const exampleLine = (e) => `- (promoted: ${e.promoted}) "${oneLine(e.text, 200)}" -> who ${e.who}, about ${e.about}: ${e.why}`;
 
 const fieldLine = (brief) => (brief?.field ? `The field: ${brief.field}.${brief.related?.length ? ` Also part of it: ${brief.related.join(', ')}.` : ''}${brief.different?.length ? ` Related but different kinds (about "nearby"): ${brief.different.join(', ')}.` : ''}\n` : '');
@@ -233,28 +226,11 @@ Answer with JSON only, one entry for each of ${items.map((i) => i.id).join(', ')
 {"items": [{"id": "...", "who": "...", "about": "...", "asks": "..."}]}`;
 }
 
-/**
- * The second look, alone, at a customer whose post seemed to be about something nearby or other:
- * kept when it is the same kind of product or service after all (a rival brand, a problem it solves).
- * (A choice between the brief's different kinds and what is promoted was tried: it kept more posts
- * of kinds the brief had not listed.)
- */
-export function secondLookPrompt(context, item, { brief = null, seeds = null } = {}) {
-  const ex = (seeds || contrastExamples(item, { context, brief })).map((e) => `- (promoted: ${e.promoted}) "${oneLine(e.text, 200)}" -> ${e.about === 'this' ? 'the same kind' : 'a different kind'}: ${e.why}`);
-  return `${context}
-${fieldLine(brief)}${ex.length ? `Examples from other businesses:\n${ex.join('\n')}\n` : ''}
-A ${item.where}: """${oneLine(item.text, 600)}"""${item.post ? `\n(It is a comment under this post: """${oneLine(item.post, 200)}""")` : ''}
-
-Is the writer asking about, choosing, or needing the same kind of product or service as what is promoted (any brand or provider counts), or do they have a problem it solves? Answer false when it is a different kind of product or service.
-Answer with JSON only: {"same": true}`;
-}
-
 const toBool = (v) => (v === true || /^(true|yes|y|1)$/i.test(String(v ?? '').trim()) ? true
   : v === false || /^(false|no|n|0)$/i.test(String(v ?? '').trim()) ? false : null);
 const pickOf = (v, allowed) => { const t = String(v ?? '').toLowerCase().trim().replace(/^["']|["']$/g, ''); return allowed.includes(t) ? t : null; };
 /**
- * The verdicts: Map id -> {lead: true|false|null, who, about, asks, look}. `look`: a customer the
- * first answer put outside this field, who gets the second look. A plain "lead": true/false
+ * The verdicts: Map id -> {lead: true|false|null, who, about, asks}. A plain "lead": true/false
  * answer is read too; anything else is unclear (lead null).
  */
 export function readCoached(text, ids) {
@@ -268,11 +244,10 @@ export function readCoached(text, ids) {
     const about = pickOf(r.about, ['this', 'nearby', 'other']);
     let lead = who && about ? isLead(who, about) : null;
     if (lead === null) lead = toBool(r.lead);
-    out.set(id, { lead, who, about, asks: toBool(r.asks), look: who === 'customer' && about !== null && about !== 'this' });
+    out.set(id, { lead, who, about, asks: toBool(r.asks) });
   }
   return out;
 }
-export const readSecondLook = (text) => toBool(parseAgentJson(text)?.same);
 
 /** A post that asks a question itself (a "?"): never marked as not asking. */
 export const isQuestion = (text) => /\?/.test(String(text || ''));
@@ -311,21 +286,31 @@ Answer with JSON only:
  * checked with each model: right answers, leads kept (recall), drops right, time. `rag`: each
  * set's other items act as the user's earlier decisions (never the item itself).
  */
-export async function evalSets(sets, { models, plain = false, rag = false, verbose = false, log = console.log, deps = {} } = {}) {
+export async function evalSets(sets, { models, plain = false, rag = false, verbose = false, log = console.log, deps = {}, out = '' } = {}) {
   const { loadSettings, chat } = deps.draft || await import('./draft.js');
   const { llamaReview, llamaReady } = deps.agent || await import('./local-agent.js');
   const { reviewContext } = deps.profile || await import('./profile.js');
   const results = [];
+  // `out`: each set's score is added to this file as it is done, and a run started again skips what it holds
+  const done = out ? readLines(out) : [];
   for (const model of models) {
     const s = loadSettings({ model });
     // the server is started when needed; a model that can't be reached gets no score (all kept)
     const st = llamaReady ? await llamaReady(s) : { ok: true };
     if (!st.ok) { log?.(`${model}: not scored: ${st.reason || 'Llama cannot be reached'}`); results.push({ model, error: st.reason || 'unreachable' }); continue; }
     let unanswered = 0;
-    const look = { keptLead: 0, keptNot: 0, droppedLead: 0, droppedNot: 0 };
     let right = 0; let total = 0; let leads = 0; let leadsKept = 0; let nots = 0; let notsDropped = 0;
     const t0 = Date.now();
+    let before = 0;
     for (const set of sets) {
+      const old = done.find((d) => d.model === model && d.set === set.name && !!d.plain === plain && !!d.rag === rag);
+      if (old) {
+        right += old.ok; total += old.n; leads += old.leads; leadsKept += old.leadsKept; nots += old.nots; notsDropped += old.notsDropped; unanswered += old.unclear || 0; before += old.seconds || 0;
+        log?.(`  ${model} ${set.name}: ${old.ok}/${old.n} right (from ${path.basename(out)})`);
+        continue;
+      }
+      const t1 = Date.now();
+      const at = { leads, leadsKept, nots, notsDropped, unanswered };
       const posts = set.items.map((it, i) => ({ ...it, id: `p${i + 1}`, platform: it.platform || 'quora' }));
       const memory = rag ? { judged: posts.map((p) => ({ key: keyOf(p), text: p.text, lead: p.lead, by: 'agent' })), replies: [] } : { judged: [], replies: [] };
       const details = {};
@@ -336,24 +321,25 @@ export async function evalSets(sets, { models, plain = false, rag = false, verbo
       let ok = 0;
       for (const p of posts) {
         const kept = !dropped.has(p.id);
-        const sec = details[p.id]?.second;
-        if (sec) look[`${sec}${p.lead ? 'Lead' : 'Not'}`]++;
         if (kept === p.lead) ok++;
-        else if (verbose) { const d = details[p.id] || {}; log?.(`    wrong: ${p.lead ? 'a lead, dropped' : 'not a lead, kept'} [${d.who || '?'}/${d.about || '?'}${d.second ? `, 2nd look ${d.second}` : ''}] ${oneLine(p.text, 110)}`); }
+        else if (verbose) { const d = details[p.id] || {}; log?.(`    wrong: ${p.lead ? 'a lead, dropped' : 'not a lead, kept'} [${d.who || '?'}/${d.about || '?'}] ${oneLine(p.text, 110)}`); }
         if (p.lead) { leads++; if (kept) leadsKept++; } else { nots++; if (!kept) notsDropped++; }
       }
       right += ok; total += posts.length;
+      if (out) appendLine(out, { model, plain, rag, set: set.name, ok, n: posts.length, leads: leads - at.leads, leadsKept: leadsKept - at.leadsKept, nots: nots - at.nots, notsDropped: notsDropped - at.notsDropped, unclear: unanswered - at.unanswered, seconds: Math.round((Date.now() - t1) / 1000) });
       log?.(`  ${model}${plain ? ' (plain)' : ''}${rag ? ' (rag)' : ''} ${set.name}: ${ok}/${posts.length} right`);
     }
-    const looked = look.keptLead + look.keptNot + look.droppedLead + look.droppedNot;
-    const withoutLook = { right: right + look.keptNot - look.keptLead, leadsKept: (leadsKept - look.keptLead) / (leads || 1) };
-    const row = { model, plain, rag, right, total, unanswered, look, withoutLook, accuracy: right / (total || 1), leadsKept: leadsKept / (leads || 1), notLeadsDropped: notsDropped / (nots || 1), seconds: Math.round((Date.now() - t0) / 1000) };
+    const row = { model, plain, rag, right, total, unanswered, accuracy: right / (total || 1), leadsKept: leadsKept / (leads || 1), notLeadsDropped: notsDropped / (nots || 1), seconds: before + Math.round((Date.now() - t0) / 1000) };
     results.push(row);
     log?.(`${model}${plain ? ' (plain)' : ''}${rag ? ' (rag)' : ''}: ${right}/${total} right (${Math.round(row.accuracy * 100)}%); leads kept ${Math.round(row.leadsKept * 100)}%; non-leads dropped ${Math.round(row.notLeadsDropped * 100)}%; ${row.seconds} s${unanswered ? `; ${unanswered} with no clear answer (kept)` : ''}`);
-    if (looked) log?.(`  second look: ${looked} posts; kept ${look.keptLead} leads and ${look.keptNot} others, dropped ${look.droppedLead} leads and ${look.droppedNot} others. Without it: ${withoutLook.right}/${total} right (${Math.round(withoutLook.right / (total || 1) * 100)}%), leads kept ${Math.round(withoutLook.leadsKept * 100)}%`);
   }
   return results;
 }
+
+function readLines(file) {
+  try { return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean); } catch { return []; }
+}
+const appendLine = (file, row) => fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
 
 function args(argv) {
   const o = { _: [] };
@@ -382,10 +368,10 @@ async function main() {
     const { loadSettings } = await import('./draft.js');
     const models = typeof o.models === 'string' ? o.models.split(',').map((m) => m.trim()).filter(Boolean) : [loadSettings().llm.model];
     const only = typeof o.sets === 'string' ? o.sets.split(',') : null;
-    await evalSets(only ? sets.filter((x) => only.includes(x.name)) : sets, { models, plain: !!o.plain, rag: !!o.rag, verbose: !!o.verbose });
+    await evalSets(only ? sets.filter((x) => only.includes(x.name)) : sets, { models, plain: !!o.plain, rag: !!o.rag, verbose: !!o.verbose, out: typeof o.out === 'string' ? path.resolve(o.out) : '' });
     return;
   }
-  throw new Error('Commands: status, eval --file labeled.json [--models a,b] [--plain] [--rag]');
+  throw new Error('Commands: status, eval --file labeled.json [--models a,b] [--plain] [--rag] [--out scores.jsonl]');
 }
 
 const isMain = !!process.argv[1] && path.resolve(fileURLToPath(import.meta.url)).toLowerCase() === path.resolve(process.argv[1]).toLowerCase();
