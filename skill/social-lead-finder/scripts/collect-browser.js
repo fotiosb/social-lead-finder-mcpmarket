@@ -60,7 +60,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startForm } from './form.js';
 import { sourcesFor, BROWSER_RISKY, BROWSER_DEFAULT, pickPosts, platformName, PLATFORMS, applyInitOptions } from './setup.js';
-import { onTopic, tidyCounts, topicTerms, scoreItem, parseWhen, keywordHits, normaliseUrl, ASKS, asksFor, showsInterest, looksLikeAd } from './rank.js';
+import { onTopic, tidyCounts, topicTerms, scoreItem, parseWhen, keywordHits, normaliseUrl, ASKS, asksFor, showsInterest, looksLikeAd, nobodyAsks } from './rank.js';
 import { makeRun, saveRun, loadRun, dropFromRun, runListing, writeReports, addWebResults, mergeRound, goalStatus, leadCount, markAsking, restoreInRun, restartGoal, reportGroups, GROUPS_NOTE, PROMO_NOTE, groupsHead, groupSearchedLabel, unreadComments } from './review.js';
 import { remember, rememberReply } from './llama-coach.js';
 import { startDesk, deskItems, loadDesk, saveDesk, deskItem, mergeDrafts, findReplyBox, focusReplyBox, replyBoxHas, isDeskUrl, deskView, draftsNeededFile, draftsFile as agentDraftsFile, ONE_LINE } from './desk.js';
@@ -427,6 +427,46 @@ async function commentsWindow(page, p, opts = {}) {
   if (!ON_SCREEN_COMMENTS.has(p) || opts['no-minimize'] || windowHeld()) return;
   await setWindow(page, 'restored');
   if (await tabHidden(page)) await page.bringToFront().catch(() => {});
+}
+/**
+ * Reddit's old design (old.reddit.com, Reddit's own) puts a post and its comments in the page itself,
+ * so they are there with the window minimized; the new design draws nothing in a hidden window (live
+ * test 15: 8 of 15 posts' comments lost when the window was minimized, and bringing it back put it in
+ * front of the user's work). The first page of comments, as a person sees it ("load more" is not pressed).
+ */
+export const oldRedditUrl = (u) => { try { const x = new URL(u); if (!/(^|\.)reddit\.com$/.test(x.hostname)) return null; x.hostname = 'old.reddit.com'; return x.href; } catch { return null; } };
+async function readOldReddit(page, post, pace) {
+  const u = oldRedditUrl(post.url);
+  if (!u) return null;
+  await gotoPage(page, u);
+  await wait(pace.load);
+  if (await wallOf(page)) return { wall: true };
+  await page.evaluate(() => window.scrollBy(0, Math.round(window.innerHeight * 0.8))).catch(() => {});
+  await wait([1, 2]);
+  const comments = await evalIn(page, extractOldRedditComments).catch(() => []);
+  const body = await evalIn(page, oldRedditPostBody).catch(() => '');
+  return { comments: comments || [], body: body || '' };
+}
+/** In an old.reddit.com post page: its comments (as extractRedditComments gives them). */
+export function extractOldRedditComments() {
+  const out = [];
+  for (const c of document.querySelectorAll('.commentarea .thing.comment')) {
+    const md = c.querySelector(':scope > .entry .usertext-body .md');
+    const text = (md && md.innerText || '').trim();
+    if (!text) continue;
+    const author = c.getAttribute('data-author');
+    const t = c.querySelector(':scope > .entry time[datetime]');
+    let depth = 0;
+    for (let q = c.parentElement; q; q = q.parentElement) if (q.classList && q.classList.contains('comment')) depth++;
+    out.push({ id: c.getAttribute('data-fullname') || `${author}:${text.slice(0, 40)}`, text: text.slice(0, 3000), author: author && author !== '[deleted]' ? author : null,
+      postedAt: t ? t.getAttribute('datetime') : null, depth });
+  }
+  return out;
+}
+/** In an old.reddit.com post page: the post's own text. */
+export function oldRedditPostBody() {
+  const el = document.querySelector('#siteTable .thing.link .usertext-body .md');
+  return (el && el.innerText || '').trim().slice(0, 3000);
 }
 /** The text of the Reddit post on this page (search results give only its title). Read in the page. */
 export function redditPostBody() {
@@ -1503,7 +1543,7 @@ async function searchOne({ browser, page, j, days: windowDays, scrolls, pace, op
       } else if (midWall) return 'skip';
       const dom = await evalIn(page, EXTRACT[j.p]).catch(() => []);
       const data = PAGE_DATA[j.p] ? PAGE_DATA[j.p][1](await evalIn(page, PAGE_DATA[j.p][0]).catch(() => [])) : [];
-      let added = 0; let fresh = 0; let old = 0;
+      let added = 0; let fresh = 0; let old = 0; let useful = 0;
       for (const raw of mergeItems([...cap.items, ...data, ...dom])) {
         if (plat.found.size >= plat.target) break; // exactly the number wanted, no more
         if (seenRaw.has(raw.url)) continue;
@@ -1527,8 +1567,12 @@ async function searchOne({ browser, page, j, days: windowDays, scrolls, pace, op
         if (j.anyTime) it.anyDate = true;
         if (tk) plat.texts.add(tk);
         plat.found.set(raw.url, it); added++;
+        // a tip, tutorial or advert is kept for the check, but it is no new find: the platform does
+        // not keep searching for those (live test 15: a Facebook search took 5 minutes for 12 tutorials)
+        if (nobodyAsks(it.text, j.p)) j.result.junk = (j.result.junk || 0) + 1; else useful++;
       }
-      if (added) { j.result.fresh += added; plat.lastNew = Date.now(); plat.onNew(); }
+      if (added) { j.result.fresh += added; plat.onNew(); }
+      if (useful) plat.lastNew = Date.now();
       if (plat.found.size >= need) return 'enough';
       if (Date.now() - plat.lastNew >= idleMs && (plat.dry || 0) >= (plat.minDry || 0)) return 'idle';
       // the bottom of the results: the page stopped growing and nothing new came in, twice
@@ -1536,7 +1580,8 @@ async function searchOne({ browser, page, j, days: windowDays, scrolls, pace, op
       const bottom = !!s && s[1] >= s[0] - 300 && s[0] === lastHeight;
       if (bottom && !added) { if (++still >= 2) return 'end'; } else still = 0;
       lastHeight = s ? s[0] : lastHeight;
-      const stop = earlyEnd({ batch, seen: seenRaw.size, fresh, added, old, bottom: bottom || (!!s && s[1] >= s[0] - 300 && batch >= 1) }, early, { feed: isFeed(j) });
+      // only posts where someone may ask keep it scrolling (tips and adverts do not)
+      const stop = earlyEnd({ batch, seen: seenRaw.size, fresh, added: useful, old, bottom: bottom || (!!s && s[1] >= s[0] - 300 && batch >= 1) }, early, { feed: isFeed(j) });
       if (stop) {
         j.result.early = stop;
         // a page left at once (an empty search) is not read faster than a person would: it stays
@@ -1597,8 +1642,14 @@ export function commentLeads(platform, post, comments, cfg, now = Date.now()) {
     if (platform === 'quora' && !quoraAnswerLead(text)) return null;
     const asks = asksFor(text); const keen = showsInterest(text);
     const topical = keywordHits(text, terms).length > 0;
+    // the commenter wants something: asks, likes it, has the same need or means to buy one. A comment
+    // that is only about the topic is talk, not a lead (live test 15: replies arguing about a VR
+    // headset's dongle, and others recommending an adapter, came through as leads)
+    // (liking it counts in a short comment, "Love this, where to get?"; a long one that likes a product recommends it)
+    const plain = text.replace(/[‘’]/g, "'");
+    const wants = asks || (keen && text.length <= 80) || OWN_NEED.test(plain) || MEANS_TO_BUY.test(plain);
     // a long comment (a Quora answer, a story) must be about the topic itself, not only its post
-    if (!(asks || keen || topical) || !(topical || text.length <= 280)) return null;
+    if (!wants || !(topical || text.length <= 280)) return null;
     const item = { platform, kind: 'comment', text, author: c.author || null, parentText: String(post.text || ''), parentAuthor: post.author || null,
       comments: typeof c.comments === 'number' ? c.comments : null, postedAt: parseWhen(c.postedAt, now) };
     const s = scoreItem(item, { ...cfg, keywords: cfg.keywords || [], offerings: cfg.offerings || [] }, now);
@@ -1610,6 +1661,8 @@ export function commentLeads(platform, post, comments, cfg, now = Date.now()) {
 const SELLER_ANSWER = /\b(?:we (?:offer|provide|sell|supply|stock|ship|deliver|have (?:a|the) (?:best|perfect|right))|our (?:store|shop|website|site|company|products?|team|range|brand)|contact us|visit (?:us|our)|check out our|order (?:from us|now|today)|use (?:my|our) (?:code|link)|affiliate link)\b/i;
 // the answerer's own need: the same problem, or looking for one too
 const OWN_NEED = /\b(?:i (?:also |too )?(?:have|had|got|get) (?:the )?same (?:problem|issue)|same (?:problem|issue) here|same here|me too|i(?:'m| am) (?:also |still )?(?:looking|searching) for|i(?:'m| am) (?:also )?having (?:the same|this|that)|i need (?:one|a|an|to find|help)|i(?:'d| would) like to know)\b/i;
+// the commenter means to buy one ("I'm gonna get a better adapter", "I need to order one")
+const MEANS_TO_BUY = /\b(?:i'?m (?:gonna|going to|planning to|about to)|i am (?:going to|planning to|about to)|i'?ll|i will|i (?:want|need|have|plan) to|i wanna) (?:get|buy|order|grab|purchase|pick up)\b/i;
 /** Whether a Quora answer can be a lead (see commentLeads): it asks, or tells of the answerer's own need; never an advert. */
 export const quoraAnswerLead = (text) => { const t = String(text || ''); return !looksLikeAd(t) && !SELLER_ANSWER.test(t) && (asksFor(t) || OWN_NEED.test(t)); };
 
@@ -1698,8 +1751,12 @@ export function shareEnd({ deadline, now = Date.now(), platformsLeft = 1 }) {
   return now + Math.max(0, deadline - now) / Math.max(1, platformsLeft);
 }
 const replies = (x) => (typeof x.comments === 'number' ? x.comments : x.comments == null ? 1 : Number(tidyCounts(x).comments) || 1);
-/** The posts whose comments are worth reading, the busiest first. */
-export const commentOrder = (posts) => posts.filter((x) => x.comments !== 0).sort((a, b) => replies(b) - replies(a));
+/**
+ * The posts whose comments are worth reading, the busiest first; a question found without the date
+ * filter (Quora) before the others, as its answers' dates tell whether it is old (live test 15: 9 of
+ * 15 read were years old and left out; 29 with no known date were never read and counted as leads).
+ */
+export const commentOrder = (posts) => posts.filter((x) => x.comments !== 0).sort((a, b) => (!!b.anyDate - !!a.anyDate) || replies(b) - replies(a));
 
 /**
  * Reads the comments (Quora: the answers) of each found post on its own page, slowly. Posts known to
@@ -1711,14 +1768,34 @@ export async function readComments({ browser, page, p, posts, pace, opts, ui, on
   const todo = posts.filter((x) => x.comments !== 0);
   const gap = [pace.between[0] / 3, pace.between[1] / 3];
   const onScreen = ON_SCREEN_COMMENTS.has(p) && !opts['no-minimize'];
-  if (onScreen && todo.length) {
+  // Reddit: its old design first, which works with the window minimized; on screen only for a post
+  // that shows nothing there (see readOldReddit)
+  let shown = false;
+  const showWindow = async () => {
+    if (shown || !onScreen) return;
+    shown = true;
     await commentsWindow(page, p, opts);
     if (!ON_SCREEN.has(p)) { console.log(`  (${COMMENTS_ON_SCREEN_NOTE(SITES[p].name)})`); ui?.note?.(COMMENTS_ON_SCREEN_NOTE(SITES[p].name)); }
-  }
+  };
+  if (todo.length && p !== 'reddit') await showWindow();
   let restores = 0;
+  const own = (post) => String(post.text || '').trim();
   for (const [i, post] of todo.entries()) {
     if (ui?.stopped?.() || ui?.skipped?.(p)) break;
     if (i) await pause(gap, ui);
+    if (p === 'reddit' && !opts['reddit-new']) {
+      const old = await readOldReddit(page, post, pace).catch(() => null);
+      if (old && !old.wall && (old.comments.length || !(post.comments > 0))) {
+        if (old.body && !own(post).includes(old.body.slice(0, 60))) post.text = `${post.text || ''}\n\n${old.body}`.trim().slice(0, 3000);
+        post.bodyRead = true;
+        const seen = new Set();
+        read.push({ post, comments: old.comments.filter((c) => c.text.trim() !== own(post) && !seen.has(c.text) && seen.add(c.text)) });
+        onEach?.(read.length, todo.length);
+        continue;
+      }
+      // nothing there (or a login): the new design, which needs the window on screen
+      await showWindow();
+    }
     const cap = capture(page, CAPTURE_COMMENTS[p]);
     try {
       await gotoPage(page, post.url);
@@ -1732,7 +1809,9 @@ export async function readComments({ browser, page, p, posts, pace, opts, ui, on
       }
       if (wall) { console.log(`  ${SITES[p].name} ${wall === 'login' ? 'asks for a login' : 'shows a security check'} on a post page; its comments are skipped this time.`); break; }
       // the window was minimized meanwhile: shown again (a few times a run), as the page draws nothing hidden
-      if (onScreen && !windowHeld() && await tabHidden(page) && ++restores <= ON_SCREEN_RESTORES) {
+      // (Facebook only: Reddit is read in its old design, which works minimized; a window the user
+      // minimizes during Reddit's fallback stays minimized: bringing it back put it over their work in live test 15)
+      if (onScreen && ON_SCREEN.has(p) && !windowHeld() && await tabHidden(page) && ++restores <= ON_SCREEN_RESTORES) {
         console.log(`  ${SITES[p].name}'s tab was hidden (the window minimized, or another tab showing): it is shown again, since ${SITES[p].name} shows no comments in a hidden tab. Please leave the window open behind your other windows.`);
         await commentsWindow(page, p, opts); await wait(pace.load);
       }
@@ -1745,7 +1824,8 @@ export async function readComments({ browser, page, p, posts, pace, opts, ui, on
       const comments = [...cap.items, ...fromDom]
         .filter((c) => c?.text && c.text.trim() !== own && c.url !== post.url && !seen.has(c.text) && seen.add(c.text))
         .map((c) => ({ ...c, comments: tidyCounts(c).comments }));
-      const empty = !comments.length && post.comments !== 0 ? (await tabHidden(page) ? 'hidden' : COMMENT_PANEL[p] ? await evalIn(page, emptyCommentsReason, COMMENT_PANEL[p]).catch(() => 'unknown') : null) : null;
+      // "hidden" only where a hidden tab is the reason (TikTok's panel is read minimized on purpose)
+      const empty = !comments.length && post.comments !== 0 ? (onScreen && await tabHidden(page) ? 'hidden' : COMMENT_PANEL[p] ? await evalIn(page, emptyCommentsReason, COMMENT_PANEL[p]).catch(() => 'unknown') : null) : null;
       // a Reddit search gives only the post's title: its own text is read here, for the check and the replies
       if (p === 'reddit') {
         const body = await evalIn(page, redditPostBody).catch(() => '');
@@ -1851,6 +1931,8 @@ export async function runJobs({ browser, page, jobs, days: daysIn, scrolls, pace
     if (platformDays(p, days) > days) console.log(`  (${SITES[p].name}: questions from the last ${platformDays(p, days)} days: its search finds almost nothing in ${days} days)`);
     await windowFor(page, p, opts);
     if (ON_SCREEN.has(p) && !opts['no-minimize']) { console.log(`  (${ON_SCREEN_NOTE})`); ui?.note?.(ON_SCREEN_NOTE); }
+    // the form's own step for this platform (joining the new Facebook groups), with the window as this platform needs it
+    if (ui?.beforePlatform) await ui.beforePlatform(p, page).catch((e) => console.warn(`  ${SITES[p].name}: ${e.message.split('\n')[0]}`));
     await page.goto(SITES[p].home, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
     await wait(pace.load);
     let why = 'end';
@@ -1861,6 +1943,8 @@ export async function runJobs({ browser, page, jobs, days: daysIn, scrolls, pace
     for (let k = 0; k < queue.length; k++) {
       const j = queue[k];
       if (ui?.stopped?.()) { why = 'stopped'; break; }
+      // a group that gave only tips, tutorials or adverts: its other searches are left out (see junkGroup)
+      if (j.group && plat.groupFinds?.[j.group]?.left) continue;
       // Quora's second try of a search that found nothing is part of that search: it is not cut off
       if (!j.anyTime && reserveHit(plat, before)) { why = lastShare ? 'reserve' : 'share'; break; }
       if (!j.anyTime && shareHit()) { why = 'share'; break; }
@@ -1893,9 +1977,16 @@ export async function runJobs({ browser, page, jobs, days: daysIn, scrolls, pace
       if (why === 'skip' || why === 'stopped') break;
       markDone(j); if (!j.anyTime) plat.searches++;
       // a search whose results were all found before is not a dry one: the platform still has them (live test 14)
-      if (!j.result.hidden) plat.dry = j.result.fresh ? 0 : j.result.already ? plat.dry : plat.dry + 1;
+      // tips, tutorials and adverts are not new finds either
+      const real = j.result.fresh - (j.result.junk || 0);
+      if (!j.result.hidden) plat.dry = real ? 0 : j.result.already || j.result.fresh ? plat.dry : plat.dry + 1;
+      if (j.group) {
+        const g = (plat.groupFinds ||= {})[j.group] ||= { posts: 0, junk: 0 };
+        g.posts += j.result.fresh; g.junk += j.result.junk || 0;
+        if (!g.left && junkGroup(g)) { g.left = true; console.log(`  ${j.result.groupName || j.group}: its ${g.posts} posts so far are all tips, tutorials or adverts (nobody asks there), so its other searches are left out this time`); }
+      }
       jobsDone.push({ key: jobKey(j), p, kw: j.kw, group: j.group || null, ...(isFeed(j) ? { feed: true } : {}), fresh: j.result.fresh, old: j.result.old || 0, why, days: dNow,
-        ...(j.result.early ? { early: j.result.early } : {}), ...(j.result.hidden ? { hidden: true } : {}), ...(j.result.groupName ? { groupName: j.result.groupName } : {}), ...(j.anyTime ? { anyTime: true } : {}) });
+        ...(j.result.early ? { early: j.result.early } : {}), ...(j.result.hidden ? { hidden: true } : {}), ...(j.result.junk ? { junk: j.result.junk } : {}), ...(j.result.groupName ? { groupName: j.result.groupName } : {}), ...(j.anyTime ? { anyTime: true } : {}) });
       // Quora's question search over a date range often finds nothing at all, even for common
       // words: the same words are then searched once more without it (most relevant first), and
       // questions found that way whose answers are all older than the window are left out later
@@ -1997,6 +2088,13 @@ function doneSet(opts) {
   return { sweepId, done: new Set(!opts.restart && prog.sweep === sweepId ? prog.done || [] : []) };
 }
 const jobKey = (j) => `${j.p}|${j.group || ''}|${j.kw}`;
+/**
+ * A Facebook group whose posts are all tips, tutorials or adverts (an admin's feed, a shop's group):
+ * nobody asks there. After JUNK_GROUP_POSTS such posts and not one other, its other searches are left out
+ * for the rest of the search (live test 15: two "help" groups gave 36 posts, every one a tutorial).
+ */
+export const JUNK_GROUP_POSTS = 6;
+export const junkGroup = (g) => !!g && g.posts >= JUNK_GROUP_POSTS && g.junk >= g.posts;
 
 /**
  * The reply desk (desk.js) in the Social Lead Finder window, after a search: the "Search results"
@@ -2010,6 +2108,13 @@ const jobKey = (j) => `${j.p}|${j.group || ''}|${j.kw}`;
  */
 /** How long the desk waits for the AI agent's drafts before it says they are late (it still takes them later). */
 export const DRAFTS_LATE_MS = 10 * 60000;
+/**
+ * The drafting progress bar's estimate: the AI agent reads the brief and sends every reply at once
+ * (about a minute, then half a minute a reply); Llama on this computer takes about a minute a reply
+ * until its own time is known.
+ */
+export const agentDraftMs = (n) => 60000 + 30000 * Math.max(1, n);
+export const LLAMA_DRAFT_MS = 60000;
 /** The selected replies that have drafts (or text) now, whichever batch they came in. */
 export const filledIn = (desk) => desk.selected.filter((i) => desk.items[i] && ((desk.items[i].drafts || []).length || String(desk.items[i].text || '').trim())).length;
 
@@ -2040,6 +2145,8 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
   const llamaLoop = async () => {
     if (looping) return;
     looping = true;
+    // the progress bar under the desk's notice: replies done of all, and Llama's time per reply so far
+    const t0 = Date.now(); let doneHere = 0;
     try {
       for (;;) {
         if (desk.mode !== 'llama' || desk.llama?.status !== 'ready') break;
@@ -2048,6 +2155,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
         if (!todo.length) break;
         const id = todo[0]; const q = deskItem(desk, id);
         q.drafting = true;
+        desk.progress = { by: 'llama', total: doneHere + todo.length, done: doneHere, startedAt: t0, itemStartedAt: Date.now(), perMs: doneHere ? Math.round((Date.now() - t0) / doneHere) : desk.llamaMs || LLAMA_DRAFT_MS };
         desk.drafting = `Llama is filling in the replies on this computer: ${todo.length} to go. You can start on the ready ones.`;
         try {
           q.drafts = await draftWithLlama(s, promptItem(items.get(id)));
@@ -2056,9 +2164,9 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
         } catch (e) {
           q.failed = e.message.split('\n')[0];
           if (/cannot reach|ECONNREFUSED|fetch failed|ECONNRESET/i.test(e.message)) desk.llama = await deskLlama(s);
-        } finally { q.drafting = false; save(); }
+        } finally { q.drafting = false; doneHere++; save(); }
       }
-    } finally { looping = false; desk.drafting = null; }
+    } finally { looping = false; desk.drafting = null; desk.progress = null; if (doneHere) desk.llamaMs = Math.round((Date.now() - t0) / doneHere); }
   };
   const agentBrief = (ids, requestId) => ({
     requestId,
@@ -2207,6 +2315,26 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
         save(); return { ok: true };
       }
       case 'send': return sendReply(a.id, String(a.text ?? ''));
+      // the Facebook groups that ask questions before joining: all opened at once, for the user to join
+      case 'open-groups': {
+        const list = toJoinList().filter((g) => !a.url || g.url === a.url);
+        if (!list.length) return { error: 'There are no groups to open.' };
+        let first = null;
+        for (const [k, g] of list.entries()) {
+          if (k) await sleep(800 + Math.random() * 700);
+          const t = await browser.newPage(); first ||= t;
+          await t.goto(g.url, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
+        }
+        if (first) { await setWindow(first, 'normal'); await first.bringToFront().catch(() => {}); }
+        console.log(`The user opened ${list.length} Facebook group${list.length === 1 ? '' : 's'} that ask questions before joining, to join them themselves.`);
+        return { ok: true, html: `${list.length} group${list.length === 1 ? ' is' : 's are'} open in the next tabs. In each, press Join, answer its questions and send them; then come back here and press Joined for it.` };
+      }
+      case 'group-joined': case 'group-forget': {
+        const g = toJoinList().find((x) => x.url === a.url);
+        if (!g) return { ok: true };
+        saveToJoin([{ url: g.url, name: g.name, joined: a.type === 'group-joined', search: true, forget: a.type === 'group-forget' }]);
+        publish(); return { ok: true };
+      }
       case 'finish': desk.closed = true; setTimeout(() => finish('finished'), 1800); return { ok: true };
       case 'restore': { // the user brings back a post or lead that was dropped
         const ids = [].concat(a.id || []).map(String);
@@ -2235,7 +2363,8 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
     const brief = agentBrief(ids, requestId);
     fs.writeFileSync(draftsNeededFile(), JSON.stringify(brief, null, 2) + '\n');
     agentAsk = { requestId, since: agentAsk?.since || Date.now(), ids };
-    desk.agentWaiting = true; desk.agentLate = false;
+    desk.agentWaiting = true; desk.agentLate = false; desk.agentIds = ids;
+    desk.progress = { by: 'agent', total: ids.length, done: 0, startedAt: agentAsk.since, estimateMs: agentDraftMs(ids.length) };
     console.log(`\nDRAFTS NEEDED: the user wants you, their AI agent, to fill in ${ids.length} repl${ids.length === 1 ? 'y' : 'ies'} on the reply desk, which stays open and waits. The brief is in leadfinder/drafts-needed.json:`);
     console.log(JSON.stringify(brief, null, 2));
     console.log(`Write the drafts as that file says, to leadfinder/drafts.json with "requestId": "${requestId}". The desk fills them in by itself as soon as the file is saved.`);
@@ -2246,7 +2375,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
       if (rows) {
         clearInterval(agentTimer); agentTimer = null;
         mergeDrafts(desk, rows, { clean: cleanReply, flags: (t, id) => flagReply(t, s, promptItem(items.get(id))) });
-        desk.agentWaiting = false; desk.agentLate = false; agentAsk = null; save();
+        desk.agentWaiting = false; desk.agentLate = false; desk.agentIds = []; desk.progress = null; agentAsk = null; save();
         console.log(`Drafts from your AI agent: ${filledIn(desk)} of ${desk.selected.length} replies filled in.`);
         return;
       }
@@ -2256,14 +2385,16 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
   }
 
   let pub; let itemsObj;
+  // the groups that asked questions before joining (this search's and earlier ones), not joined yet
+  const toJoinList = () => (readConfig().facebookGroupsToJoin || []).filter((g) => g && /^https:\/\/(?:www\.)?facebook\.com\//.test(g.url || '')).map((g) => ({ url: g.url, name: g.name || g.url }));
   function publish() {
     pub = { at: run.at, review: run.review, checkedBy: run.checkedBy, lines: run.lines, report: reportGroups(run.lines), groupsFound: (run.groupsFound || []).map((g) => ({ ...g, label: groupSearchedLabel(g) })), groupsHead: groupsHead(run.groupsFound || []), groupsNote: GROUPS_NOTE, commentsRead: run.commentsRead, commentsFound: run.commentsFound, dropped: run.dropped,
-      droppedItems: run.droppedItems, goalText: goalStatus(run)?.text || '', area: run.area || null,
+      droppedItems: run.droppedItems, goalText: goalStatus(run)?.text || '', area: run.area || null, toJoin: toJoinList(),
       goalShort: (() => { const g = goalStatus(run); return g && !g.open && g.why !== 'reached' ? run.goal.maxHours || 4 : 0; })(), posts: run.posts, leads: run.leads };
     itemsObj = Object.fromEntries(items);
   }
   publish();
-  const server = await startDesk(() => { lastSeen = Date.now(); return { run: pub, items: itemsObj, desk, closed: !!desk.closed }; }, onAction);
+  const server = await startDesk(() => { lastSeen = Date.now(); return { run: pub, items: itemsObj, desk, closed: !!desk.closed, now: Date.now() }; }, onAction);
 
   // the tabs: desk pages from an earlier desk are reused, the search tab and empty tabs close
   const tabs = await browser.pages();
@@ -2290,6 +2421,8 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
   }
   front ||= old[0];
   if (front) { await setWindow(front, 'normal'); await front.bringToFront().catch(() => {}); }
+  const tj = toJoinList();
+  if (tj.length) console.log(`FACEBOOK GROUPS TO JOIN: ${tj.length} group${tj.length === 1 ? '' : 's'} asked questions before joining, so ${tj.length === 1 ? 'it was' : 'they were'} not joined for the user: ${tj.map((g) => g.name).join('; ')}. The results page lists them with a button that opens them all, for the user to join themselves if they like: tell the user.`);
   console.log(`Reply desk open in the Social Lead Finder window (${views.includes('reply') ? 'Reply desk' : 'Search results; Leads in comments is one click away at the top'}). It stays open until the user closes it there or closes the window.`);
 
   const onGone = () => finish('closed');
@@ -2824,7 +2957,7 @@ function keepJoins(joined = []) {
 }
 /** The form's answer about the groups that ask questions: unticked ones leave that list (and the groups list). */
 function saveToJoin(toJoin = []) {
-  const drop = new Set(toJoin.filter((x) => x.search === false || x.joined).map((x) => x.url));
+  const drop = new Set(toJoin.filter((x) => x.search === false || x.joined || x.forget).map((x) => x.url));
   if (!drop.size) return;
   const file = path.join(DIR, 'config.json'); const cur = readJson(file, {});
   const joins = { ...(cur.facebookGroupJoins || {}) };
@@ -3001,7 +3134,7 @@ async function searchWithFormOnce(opts) {
     idleBy: opts['idle-minutes'] !== undefined ? Object.fromEntries(PLATFORMS.map((p) => [p, idleOf(opts['idle-minutes'])])) : idleByOf(last.idleBy, IDLE_DEFAULT),
     widenMode: widenOf(last.widen), quoraAnswers: last.quoraAnswers !== false,
     keywordsCleared: oldSubject && lastKw0.length ? lastKw0 : null, groupsCleared: staleGroupsNow.length ? staleGroupsNow : null,
-    groupsClearedWhy: groupsWhy.length ? { sale: groupsWhy.filter((g) => g.why === 'sale').length, nothing: groupsWhy.filter((g) => g.why === 'nothing').length } : null,
+    groupsClearedWhy: groupsWhy.length ? { sale: groupsWhy.filter((g) => g.why === 'sale').length, nothing: groupsWhy.filter((g) => g.why === 'nothing').length, tips: groupsWhy.filter((g) => g.why === 'tips').length } : null,
     sellerWords: kwFix.changed.length || prodFix.changed.length ? { keywords: kwFix.changed, products: prodFix.changed } : null,
     comments: opts['no-comments'] ? false : last.comments !== false,
     leadTarget: opts['lead-target'] !== undefined ? goalOf(opts['lead-target']) : goalOf(last.leadTarget), maxHours: hoursOf(opts['max-hours'], hoursOf(last.maxHours)),
@@ -3330,7 +3463,7 @@ async function searchWithFormOnce(opts) {
     if (!opts['no-minimize']) await setWindow(work, 'minimized');
     // new public Facebook groups about this, found now with the window minimized and searched too;
     // the most relevant are joined for the user when the form allows it (never one that asks questions)
-    let groupsFound = [];
+    let groupsFound = []; let toJoinLater = null;
     if (ready.includes('facebook') && c.groupsToFind) {
       state.progress.current = 'Facebook: finding public groups about this';
       console.log(`Facebook groups: looking for ${c.groupsToFind} new public group${c.groupsToFind === 1 ? '' : 's'} about this with Facebook's own group search...`);
@@ -3358,17 +3491,11 @@ async function searchWithFormOnce(opts) {
         const pick = joinOrder(groupsFound.filter((g) => g.joinable !== false)).slice(0, c.joinMax);
         const notClear = groupsFound.filter((g) => g.joinable === false);
         if (notClear.length) console.log(`Facebook: not joined, as their names are not clearly about this (searched all the same): ${notClear.map((g) => g.name).join('; ')}.`);
+        // joined at Facebook's turn, when the window is on screen for its search anyway: the window is
+        // never brought up just to join (Facebook shows its Join buttons only in a window on screen)
         if (pick.length) {
-        state.progress.current = `Facebook: joining ${pick.length} of the new groups, a few minutes apart`;
-        console.log(`Facebook: joining the ${pick.length} most relevant new group${pick.length === 1 ? '' : 's'}, a few minutes apart (a group that asks questions first is left for you):`);
-        await windowFor(work, 'facebook', opts); // Facebook shows its buttons only in a window on screen
-        const joined = await joinGroups(work, pick, { max: c.joinMax, pace: pace(), wallOf }).catch((e) => { if (!stopped) console.warn(`  joining stopped: ${e.message.split('\n')[0]}`); return []; });
-        if (stopped && !closed) { console.log(STOPPED_LINE); return 'again'; }
-        for (const j of joined) { const g = groupsFound.find((x) => x.url === j.url); if (g) g.join = j.join; }
-        keepJoins(joined);
-        const asked = joined.filter((j) => j.join === 'questions');
-        if (asked.length) console.log(`Facebook groups that ask questions before joining (left for the user to join, still searched): ${asked.map((j) => j.name).join('; ')}.`);
-        await windowFor(work, 'quora', opts); // minimized again until Facebook's turn
+          toJoinLater = pick;
+          console.log(`Facebook: the ${pick.length} most relevant new group${pick.length === 1 ? '' : 's'} ${pick.length === 1 ? 'is' : 'are'} joined at Facebook's turn, a few minutes apart (a group that asks questions first is left for you: the results page lists those, to join together at the end if you like): ${pick.map((g) => g.name).join('; ')}.`);
         }
       }
       if (groupsFound.length) {
@@ -3401,6 +3528,21 @@ async function searchWithFormOnce(opts) {
       progress: (g) => { state.progress = g; },
       stopped: () => cancelled,
       skipped: (p) => skipReq.has(p),
+      // the window is on screen for a step other than Facebook's search: the form says so while it lasts
+      note: (t) => { if (!/^Facebook\b/.test(state.progress?.current || '')) { state.screenNote = t; state.screenNoteFor = state.progress?.current || ''; } },
+      // at Facebook's turn (the window on screen for it already): the groups picked above are joined first
+      async beforePlatform(p, page) {
+        if (p !== 'facebook' || !toJoinLater?.length || !c.joinMax) return;
+        const pick = toJoinLater; toJoinLater = null;
+        state.progress.current = `Facebook: joining ${pick.length} of the new groups, a few minutes apart`;
+        console.log(`  Facebook: joining the ${pick.length} most relevant new group${pick.length === 1 ? '' : 's'} first, a few minutes apart:`);
+        const joined = await joinGroups(page, pick, { max: c.joinMax, pace: pace(), wallOf }).catch((e) => { if (!cancelled) console.warn(`  joining stopped: ${e.message.split('\n')[0]}`); return []; });
+        for (const jn of joined) { const g = groupsFound.find((x) => x.url === jn.url); if (g) g.join = jn.join; }
+        keepJoins(joined);
+        const asked = joined.filter((jn) => jn.join === 'questions');
+        if (asked.length) console.log(`  Facebook groups that ask questions before joining (not answered; the results page lists them for the user to join together at the end, if they like; still searched): ${asked.map((jn) => jn.name).join('; ')}.`);
+        state.progress.current = null;
+      },
       async wall(p, kind, page) {
         state.wall = { platform: p, name: SITES[p].name, kind }; state.phase = 'wall';
         console.log(`${kind === 'login' ? 'LOGIN NEEDED' : 'CHECK NEEDED'}: ${SITES[p].name}. The window is restored; the user sorts it out there or skips it in the form.`);
@@ -3419,6 +3561,7 @@ async function searchWithFormOnce(opts) {
     result = await runJobs({ browser, page: work, jobs, days: c.days, scrolls: state.scrolls, pace: pace(), opts: runOpts, done, sweepId, skipped, ui, deadline,
       target: perRound, idleMin: c.idleMinutes, idleBy: c.idleBy, terms: topicTerms(readConfig(), c.keywords), withComments: c.comments, cfg: readConfig(), platformOrder: ready });
     if (stopped && !closed && isConnected(browser)) { keepGroupYields(result.jobs); result = null; console.log(STOPPED_LINE); return 'again'; }
+    if (toJoinLater?.length) console.log(`Facebook: not joined, as the search ended before Facebook's turn: ${toJoinLater.map((g) => g.name).join('; ')}.`);
     if (groupsFound.length) result.groupsFound = groupsFound;
     state.skipped = [...new Set(skipped)];
     if (goal) { goal.plan = firstPlan(c.days, result.jobs, c.keywords); goal.minutes = addMinutes({}, result.minutes); }
@@ -3457,7 +3600,9 @@ export async function goalRound(run, opts, { browser = null, pace: paceNow = nul
   const kws = goalKeywords(s);
   // the platform that gave the most so far first (unless the user set their own order)
   const plats = orderPlatforms(s.platforms, { mode: s.orderMode, order: s.order, now: runYield(run), before: s.yieldBefore, minutes: g.minutes || null });
-  const all = jobsFor(plats, kws, { ...cfg, facebookGroups: s.groups || [] }, {});
+  // a group that gave only tips, tutorials or adverts so far is not searched in the next rounds
+  const fy = cfg.facebookGroupYield || {};
+  const all = jobsFor(plats, kws, { ...cfg, facebookGroups: (s.groups || []).filter((u) => !junkGroup(fy[u])) }, {});
   const start = g.plan || { days: s.days, jobs: {}, base: s.userKeywords || s.keywords, baseDoneAt: null };
   const inUse = new Set(s.keywords.map(kwKey));
   const baseJobs = start.base ? jobsFor(plats, goalKeywords(s, start.base.filter((k) => inUse.has(kwKey(k)))), { ...cfg, facebookGroups: s.groups || [] }, {}) : all;

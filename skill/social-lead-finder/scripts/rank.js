@@ -81,8 +81,15 @@ export function postAsks(text, platform = null) {
 
 // An advert or a shop's post: a phone number, "WhatsApp", "order now", "in stock", delivery offers,
 // a price list. Such a post is not someone asking, whatever its words.
-const AD = /(?:\b(?:whats\s?app|call\s*(?:\/|or)?\s*(?:text|sms)|order now|order yours|shop now|buy now|in stock|available now|now available|free (?:delivery|shipping)|we deliver|delivery (?:available|countrywide|nationwide|all over)|countrywide delivery|dm (?:to|for) (?:order|price|prices|more)|inbox (?:us|me) (?:for|to)|price\s*[:=]|prices? (?:start|from)|wholesale|retail price|limited stock|best price|affordable price|price on request)\b)|(?:\binterested\s*\?)|(?:\+?\d[\d\s-]{8,}\d)|(?:\b(?:ksh|ugx|tsh|ngn|ghs|zar|php|inr|rs\.?)\s?\d)|(?:[₦₵₹]\s?\d)/i;
+const AD = /(?:\b(?:whats\s?app|call\s*(?:\/|or)?\s*(?:text|sms)|order now|order yours|shop now|buy now|in stock|available now|now available|free (?:delivery|shipping)|we deliver|delivery (?:available|countrywide|nationwide|all over)|countrywide delivery|dm (?:to|for) (?:order|price|prices|more)|inbox (?:us|me) (?:for|to)|price\s*[:=]|prices? (?:start|from)|wholesale|retail price|limited stock|best price|affordable price|price on request)\b)|(?:\binterested\s*\?)|(?:\+?\d[\d\s-]{8,}\d)|(?:\b(?:ksh|ugx|tsh|ngn|ghs|zar|php|inr|rs\.?)\s?\d)|(?:[₦₵₹]\s?\d)|(?:\bpromotions?\b)/i;
 export const looksLikeAd = (text) => AD.test(String(text || '').slice(0, 1500));
+/**
+ * A post where nobody asks: a how-to, tip or news post, an advert or a shop's post, or a short video
+ * selling something. Such a post is never a lead itself (its comments can hold one), and it does not
+ * count as a new find for a platform that keeps searching while new posts come (live test 15: 48
+ * Facebook posts from "help" groups, all of them tips, tutorials or shop adverts).
+ */
+export const nobodyAsks = (text, platform = null) => looksLikeHowTo(text, platform) || looksLikeAd(text) || (VIDEO_PLATFORMS.has(platform) && videoAd(text));
 
 // A how-to, tip or news post: a group's admins publish these ("Bluetooth not working? Try these 6
 // fixes!", "DID YOU KNOW? ...", "How to install a printer - step-by-step guide", numbered or ticked
@@ -93,10 +100,16 @@ const HOWTO = /\b(?:fix it\b|try (?:these|this|the following)\b|(?:\d+|three|fou
 const STEP_LINE = /^\s*(?:\d{1,2}[.)]|[1-9]\uFE0F?\u20E3|\u2705|\u2714\uFE0F?|\u{1F449}|\u{1F539}|\u{1F538}|\u25AA\uFE0F?|\u2022|\*|-)\s*\S/mu;
 // the writer's own trouble ("I've tried 1. ... 2. ... still nothing, any ideas?"): someone asking
 const OWN_TROUBLE = /\b(?:i'?ve tried|i tried|i have tried|help me|any ideas|please help|anyone (?:know|else|help)|what (?:should|can|do) i do|my (?:pc|laptop|computer|wifi|wi-fi|bluetooth)\b[^.?!\n]{0,40}\b(?:won'?t|doesn'?t|isn'?t|not|stopped|keeps))/i;
+// a tip or tutorial series, a "secret command", a post asking to be saved or followed: a tip at any
+// length (live test 15: "Wifi slow? Find the real reason. Windows and computer tutorial series: part
+// 43/50. #windows #TechTips"; "Do you know windows has a secret command that can fix wifi issues...")
+const TIP_MARK = /(?:\b(?:tutorial series|tutorials? part|(?:full|complete|quick|easy|windows|computer|pc|tech|video) tutorials?|tips? series|part \d+\s*\/\s*\d+|secret (?:commands?|codes?|tricks?|tools?|menus?|settings?)|hidden (?:commands?|tools?|features?|tricks?|settings?)|save this(?: post| tip| trick| guide)?|follow (?:us|me|our page) for|follow for more|for more (?:tips|tricks|such)|aise hi tips|like and share|share with your friends)\b)|(?:#(?:tech)?tips?\b|#pctips\b|#tricks?\b|#lifehacks?\b|#howto\b)/i;
 export function looksLikeHowTo(text, platform = null) {
   if (platform === 'quora') return false;
   const t = String(text || '').slice(0, 2500);
-  if (t.length < 160 || OWN_TROUBLE.test(t)) return false;
+  if (OWN_TROUBLE.test(t)) return false;
+  if (t.length >= 40 && TIP_MARK.test(t)) return true;
+  if (t.length < 160) return false;
   const phrases = new Set((t.match(HOWTO) || []).map((m) => m.toLowerCase())).size;
   const steps = t.split('\n').filter((l) => STEP_LINE.test(l)).length;
   const tags = (t.match(/(?:^|\s)#[\p{L}\p{N}_]{2,}/gu) || []).length;

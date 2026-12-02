@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { normaliseUrl, offTopicKey, collectRecords, normaliseRecord, onTopic, topicTerms, postAsks, needsCare, looksLikeHowTo } from './rank.js';
+import { normaliseUrl, offTopicKey, collectRecords, normaliseRecord, onTopic, topicTerms, postAsks, needsCare, looksLikeHowTo, nobodyAsks } from './rank.js';
 
 const isMain = () => !!process.argv[1] && path.resolve(fileURLToPath(import.meta.url)).toLowerCase() === path.resolve(process.argv[1]).toLowerCase();
 const DIR = path.resolve('leadfinder');
@@ -295,7 +295,8 @@ function applyArea(area, posts, leads) {
 /** A post or comment with words about self-harm: marked for the reply desk (see needsCare). */
 const careMark = (text) => (needsCare(text) ? { care: true } : {});
 // a how-to, tip or news post (a group admin's "Try these 6 fixes!"): nobody asks in it, so it is no lead itself
-const howToMark = (text, platform) => (looksLikeHowTo(text, platform) ? { howTo: true } : {});
+// an advert or a shop's post (a price, WhatsApp, "best price", a video that sells): nobody asks in it either
+const howToMark = (text, platform) => (looksLikeHowTo(text, platform) ? { howTo: true } : nobodyAsks(text, platform) ? { ad: true } : {});
 const unreadMark = (result, it) => (result.withComments && it.comments !== 0 && !(result.commentsDone || []).includes(it.url) ? { commentsUnread: true } : {});
 /** The posts of a run whose comments are still to be read, the dropped sellers' posts included. */
 export const unreadComments = (run) => [...(run?.posts || []), ...(run?.droppedItems?.posts || []).filter((p) => p.why === 'seller')].filter((p) => p.commentsUnread);
@@ -541,7 +542,7 @@ export function runListing(run, log = console.log) {
   log(`RESULTS (${run.posts.length} posts; "asks" marks a post asking for something itself, which counts as a lead):`);
   for (const [platform, posts] of Object.entries(byP)) {
     log(`${LABELS[platform] || platform}:`);
-    for (const p of posts) log(`  ${p.id} [${typeof p.comments === 'number' ? `${p.comments} repl${p.comments === 1 ? 'y' : 'ies'}` : '? replies'}${p.foundVia === 'web search' ? ', web search' : ''}${p.asks ? ', asks' : ''}${p.howTo ? ', how-to or news post: nobody asks in it' : ''}${p.care ? ', TAKE CARE: mentions self-harm' : ''}${p.commentsUnread ? ', comments not read yet' : ''}${p.anyDate ? ', date not known (found without the date filter: check it is recent)' : ''}${p.local ? ', names your area' : ''}] ${clip(p.text, 140)} ${httpUrl(p.url) || ''}`.trimEnd());
+    for (const p of posts) log(`  ${p.id} [${typeof p.comments === 'number' ? `${p.comments} repl${p.comments === 1 ? 'y' : 'ies'}` : '? replies'}${p.foundVia === 'web search' ? ', web search' : ''}${p.asks ? ', asks' : ''}${p.howTo ? ', how-to or news post: nobody asks in it' : ''}${p.ad ? ', advert or shop post: nobody asks in it' : ''}${p.care ? ', TAKE CARE: mentions self-harm' : ''}${p.commentsUnread ? ', comments not read yet' : ''}${p.anyDate ? ', date not known (found without the date filter: check it is recent)' : ''}${p.local ? ', names your area' : ''}] ${clip(p.text, 140)} ${httpUrl(p.url) || ''}`.trimEnd());
   }
   const outside = (run.droppedItems?.posts || []).filter((p) => p.why === 'area');
   if (outside.length) {

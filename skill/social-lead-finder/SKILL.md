@@ -177,10 +177,11 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      themselves** (the tool never sees passwords). The form notices each login by itself;
    - logins they make in that window stay saved there, so each platform needs logging in only
      once (Chrome doesn't let tools use their everyday profile, so those logins don't carry over);
-   - then the window is minimized (except while Facebook is searched and while Reddit's comments
-     are read: Facebook shows posts, and Reddit a post's own page, only in a window on screen, so
-     the window stays open then and the user leaves it behind their other windows; it is
-     minimized again afterwards) and it browses slowly, like a person (the form shows the
+   - then the window is minimized (except while Facebook is searched: Facebook shows posts only
+     in a window on screen, so the window stays open then and the user leaves it behind their
+     other windows; it is minimized again afterwards; Reddit's comments are read in Reddit's own
+     old design, old.reddit.com, which works minimized, and only a post that shows nothing there
+     is read on screen; a window the user minimizes then is left minimized) and it browses slowly, like a person (the form shows the
      estimated time), and it only reads: it never posts or messages. Each platform is searched,
      keyword after keyword, until it has the number of posts wanted, or until no new post has
      turned up for the chosen minutes (and, with a lead goal, at least 6 searches in a row found
@@ -191,8 +192,15 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      the keywords, and TikTok or Instagram posts without a caption, are dropped as they are found
      and are not counted (with the AI agent's check, a post about a problem with what is promoted,
      "bluetooth not working", is kept for the check even without a keyword). How-to, tip and news
-     posts (a group admin's "Bluetooth not working? Try these 6 fixes!") are marked "how-to or news
-     post" and never count as asking. **Platform order** (on the form, saved for next time): *most results
+     posts (a group admin's "Bluetooth not working? Try these 6 fixes!", a "tutorial series: part
+     43/50", a "secret command") are marked "how-to or news post", and adverts or shop posts (a
+     price, WhatsApp, "best price", a promotion, a video that sells) "advert or shop post"; neither
+     ever counts as asking, nor as a new find: a search stops scrolling, and a platform moves on,
+     when only those come, and a Facebook group whose first 6 or more posts are all of them is
+     left for the rest of the search and taken out of the list on the next form. A comment is a
+     lead only when its writer wants something (asks, has the same need, means to buy one, or
+     likes it in a few words): a comment that only talks about the topic is not one. Quora reads
+     the answers of questions with no known date first: their dates tell an old question. **Platform order** (on the form, saved for next time): *most results
      first* (default: the platforms that gave the most leads and posts in the last search go
      first, and each round of a lead goal starts with the one that gave the most so far) or *my
      order* (the user's own, with up and down buttons). Quora is searched over the last year at
@@ -372,11 +380,14 @@ can be searched without joining**. On the form:
   or the next search). With "Join the most relevant ones for me" ticked on the form (the default,
   up to 3 a search, 5 at most), the most relevant new groups whose names are clearly about the
   subject (they name what is promoted, or they are help groups matching a whole community search)
-  are joined one at a time, minutes apart at random (the result is awaited up to 15 seconds and
+  are joined at Facebook's turn, when the window is on screen for its search anyway (the window
+  is never brought up just to join), one at a time, minutes apart at random (the result is awaited up to 15 seconds and
   read again after a reload; "may not have worked" when the page still shows Join); a group whose Join opens questions, rules or a form is not joined (the dialog
-  is closed unanswered), stays in the list (it is public, so it is still searched), is named at
-  the end of the search and listed on the next form, where the user keeps it searched or takes it
-  out after joining it themselves. With Llama as the AI, Llama names the
+  is closed unanswered), stays in the list (it is public, so it is still searched), and is marked
+  so: at the end the Search results page lists all such groups with **Open all to join** (they
+  open together in tabs of the window, for the user to answer and join themselves if they like),
+  **Joined** and **Not for me**, and the output says **FACEBOOK GROUPS TO JOIN** (tell the user);
+  the next form lists them too. With Llama as the AI, Llama names the
   searches. When a group's page opens, its name is read: a buy-and-sell group is left at once.
   On the next form, saved groups for buying and selling (by name or address) and groups that gave
   no post in 8 searches are taken out of the list (Undo brings them back). Saved keywords and
@@ -509,7 +520,8 @@ comments. At the bottom the user chooses how the replies get written:
     the background. Nothing leaves the computer.
   - **My own AI agent (you):** the desk saves a brief to `leadfinder/drafts-needed.json` and
     prints **DRAFTS NEEDED** with it and a request id; the desk **stays open** (its pages keep
-    working) and says you are writing. Write the drafts as it says (same rules as below) and save
+    working) and says you are writing; meanwhile the reply boxes stay grey and a progress bar
+    under that notice shows the time passed and about how long is left. Write the drafts as it says (same rules as below) and save
     them to `leadfinder/drafts.json` as `{"requestId": "<the id>", "drafts": [{"id": "p1", "drafts": ["...", "..."]}]}`:
     the desk fills them in by itself within seconds. Do not run `report --drafts` while the desk
     is open (it is for a desk that was closed: `report --drafts <file>` opens it on the drafts).

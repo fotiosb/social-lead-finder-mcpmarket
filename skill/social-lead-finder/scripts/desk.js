@@ -60,7 +60,7 @@ export function loadDesk(run, { ai = 'agent', noHost = false } = {}) {
 }
 export function saveDesk(desk) {
   fs.mkdirSync(path.dirname(deskFile()), { recursive: true });
-  const { llama, pull, agentWaiting, agentLate, ...keep } = desk;
+  const { llama, pull, agentWaiting, agentLate, agentIds, progress, ...keep } = desk;
   fs.writeFileSync(deskFile(), JSON.stringify(keep, null, 2) + '\n');
 }
 export const deskItem = (desk, id) => (desk.items[id] ||= { text: '', drafts: [], status: 'todo', flags: [] });
@@ -315,12 +315,14 @@ textarea{width:100%;min-height:200px;font:inherit;color:inherit;background:var(-
 .empty{color:var(--muted);padding:30px 0;text-align:center}
 .dropped{margin:30px 0 0}.dropped .drop button{font-size:12px;padding:2px 8px;margin-right:6px}.dropped summary{cursor:pointer;font-weight:600}.dropped .drop{padding:6px 0;border-bottom:1px solid var(--line);font-size:14px}
 .goal{font-weight:600}
+.prog{height:8px;background:var(--chip);border-radius:99px;overflow:hidden;margin:8px 0 2px}.prog>div{height:100%;background:var(--accent);border-radius:99px;transition:width 1s linear}
+.card.busy textarea,.card.busy .row button{opacity:.45;cursor:not-allowed}.card.busy textarea{background:var(--chip)}
 </style></head><body><div class="wrap" id="app"><p class="sub">Loading…</p></div><div class="bar" id="bar" hidden></div>
 <script>
 var Q = new URLSearchParams(location.search), T = Q.get('t'), VIEW = Q.get('view') || 'results';
 var LABELS = {facebook:'Facebook',quora:'Quora',reddit:'Reddit',linkedin:'LinkedIn',x:'X',tiktok:'TikTok',instagram:'Instagram'};
 var ACTION = __ACTION__;
-var S = null, built = false, lost = 0, cur = null, dirty = false, msg = '', editTimer = null;
+var S = null, built = false, lost = 0, cur = null, dirty = false, msg = '', editTimer = null, skew = 0;
 function day(v){if(v===null||v===undefined||v==='')return '';var s=String(v).trim();if(/^\d{9,13}$/.test(s)){var n=Number(s);return new Date(n<1e12?n*1000:n).toISOString().slice(0,10)}var t=Date.parse(s);return isNaN(t)?s.slice(0,30):new Date(t).toISOString().slice(0,10)}
 function plural(n,one,many){return n+' '+(n===1?one:(many||one+'s'))}
 function report(){var g=S.run.report||[];return g.map(function(r){return (r.title?'<p class="rt"><b>'+esc(r.title)+'</b></p>':'')+'<ul class="rl">'+r.items.map(function(it){return '<li>'+(it.head?'<b>'+esc(it.head)+':</b> ':'')+esc(it.text)+(it.notes.length?'<ul>'+it.notes.map(function(n){return '<li>'+esc(n)+'</li>'}).join('')+'</ul>':'')+'</li>'}).join('')+'</ul>'}).join('')}
@@ -343,7 +345,14 @@ function itemHtml(x,kind){var u=link(x.url);
     +(kind==='post'?(u?'<a class="txt" href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(clip(x.text,400))+'</a>':'<span class="txt">'+esc(clip(x.text,400))+'</span>'):'<span class="txt">'+esc(clip(x.text,800))+'</span>')
     +'<div class="meta">'+esc(meta)+'<span data-badge="'+esc(x.id)+'"></span>'+((x.reasons||[]).length?' · '+esc(x.reasons.join(', ')):'')+'</div></div></label>'}
 function who(cap){return S.run.checkedBy==='llama'?'Llama':(cap?'Your':'your')+' AI agent'}
-function buildResults(){var dp=((S.run.droppedItems||{}).posts||[]).filter(function(x){return x.why!=='area'}).length,g=groups(S.run.posts),h=nav()+'<h1>Search results</h1>'+((S.run.groupsFound||[]).length?'<div class="lines"><p><b>'+esc(S.run.groupsHead||('New Facebook groups found this time ('+S.run.groupsFound.length+')'))+':</b></p><ul class="rl">'+S.run.groupsFound.map(function(g){var u=link(g.url);return '<li>'+(u?'<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(g.name||u)+'</a>':esc(g.name||''))+(g.meta?' <span class="note">'+esc(g.meta)+'</span>':'')+(g.label?' <span class="note">· '+esc(g.label)+'</span>':'')+'</li>'}).join('')+'</ul><p class="note">'+esc(S.run.groupsNote||'')+'</p></div>':'')+((S.run.report||[]).length?'<div class="lines"><p><b>'+(S.run.review==='agent'?'What the search found, before '+(S.run.checkedBy==='llama'?'Llama&#39;s':'your AI agent&#39;s')+' check:':'What the search found:')+'</b></p>'+report()+'</div>':'')+(dp?'<p class="sub">'+plural(S.run.posts.length,'post')+' shown. '+who(1)+' dropped '+dp+' that '+(dp===1?'was not a real lead':'were not real leads')+' for what you promote (off-topic, too far away, or ads and posts by other sellers).</p>':'')+(S.run.goalText?'<p class="sub goal">'+esc(S.run.goalText)+(S.run.goalShort?' <button data-a="search-again">Search again</button> <span class="note">another round, with a new '+S.run.goalShort+'-hour limit from now</span>':'')+'</p>':'')+'<p class="sub">Tick the posts you want to answer, then choose below how the replies get written. You check and post every reply yourself.</p>';
+// the Facebook groups that ask questions before joining: never answered for the user; listed here at the
+// end, to open them all at once and join the ones they like themselves
+var tjMsg='';
+function toJoinHtml(){var l=S.run.toJoin||[];if(!l.length)return '';
+  return '<div class="lines tojoin"><p><b>Facebook groups to join yourself ('+l.length+'):</b> '+(l.length===1?'it asks':'they ask')+' questions before you can join, and this tool never answers them for you. If you like, open them all, answer their questions and press Join in each; they are searched either way.</p><ul class="rl">'
+    +l.map(function(g){var u=link(g.url);return '<li>'+(u?'<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(g.name||u)+'</a>':esc(g.name||''))+' <button data-tj="group-joined" data-url="'+esc(g.url)+'">Joined ✓</button> <button data-tj="group-forget" data-url="'+esc(g.url)+'" title="Take it off this list (it is still searched)">Not for me</button></li>'}).join('')
+    +'</ul><div class="row"><button class="primary" data-tj="open-groups">Open '+(l.length===1?'it':'all '+l.length)+' to join</button><span class="note" id="tjmsg">'+tjMsg+'</span></div></div>'}
+function buildResults(){var dp=((S.run.droppedItems||{}).posts||[]).filter(function(x){return x.why!=='area'}).length,g=groups(S.run.posts),h=nav()+'<h1>Search results</h1>'+((S.run.groupsFound||[]).length?'<div class="lines"><p><b>'+esc(S.run.groupsHead||('New Facebook groups found this time ('+S.run.groupsFound.length+')'))+':</b></p><ul class="rl">'+S.run.groupsFound.map(function(g){var u=link(g.url);return '<li>'+(u?'<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(g.name||u)+'</a>':esc(g.name||''))+(g.meta?' <span class="note">'+esc(g.meta)+'</span>':'')+(g.label?' <span class="note">· '+esc(g.label)+'</span>':'')+'</li>'}).join('')+'</ul><p class="note">'+esc(S.run.groupsNote||'')+'</p></div>':'')+toJoinHtml()+((S.run.report||[]).length?'<div class="lines"><p><b>'+(S.run.review==='agent'?'What the search found, before '+(S.run.checkedBy==='llama'?'Llama&#39;s':'your AI agent&#39;s')+' check:':'What the search found:')+'</b></p>'+report()+'</div>':'')+(dp?'<p class="sub">'+plural(S.run.posts.length,'post')+' shown. '+who(1)+' dropped '+dp+' that '+(dp===1?'was not a real lead':'were not real leads')+' for what you promote (off-topic, too far away, or ads and posts by other sellers).</p>':'')+(S.run.goalText?'<p class="sub goal">'+esc(S.run.goalText)+(S.run.goalShort?' <button data-a="search-again">Search again</button> <span class="note">another round, with a new '+S.run.goalShort+'-hour limit from now</span>':'')+'</p>':'')+'<p class="sub">Tick the posts you want to answer, then choose below how the replies get written. You check and post every reply yourself.</p>';
   Object.keys(g).forEach(function(p){h+='<div class="sec"><h2>'+esc(LABELS[p]||p)+' <span class="note">'+g[p].length+' post'+(g[p].length===1?'':'s')+'</span></h2><label class="all"><input type="checkbox" data-all="'+esc(g[p].map(function(x){return x.id}).join(','))+'"> Select all on '+esc(LABELS[p]||p)+'</label></div>'+g[p].map(function(x){return itemHtml(x,'post')}).join('')});
   if(!S.run.posts.length)h+='<p class="empty">No posts left in this search.</p>';
   var di=(S.run.droppedItems||{}).posts||[];
@@ -388,7 +397,19 @@ function renderBar(){if(VIEW==='reply'){bar.hidden=true;return}
     +'<button class="primary" data-start="ai"'+(n&&(ai==='agent'||(S.desk.llama||{}).status==='ready')?'':' disabled')+'>Fill in the replies with AI</button></div></div>';
   bar.querySelectorAll('input[name=ai]').forEach(function(r){r.onchange=function(){act({type:'ai',ai:r.value})}})}
 function current(){var s=S.desk.selected;if(cur&&s.indexOf(cur)>=0)return cur;cur=S.desk.current&&s.indexOf(S.desk.current)>=0?S.desk.current:s[0]||null;return cur}
-function noticeHtml(){var h='';if(S.desk.agentWaiting)h+='<div class="warn">'+(S.desk.agentLate?'Your AI agent has not sent the replies yet. If it stopped, ask it in its chat to fill in the replies on the reply desk; meanwhile you can write them yourself here. They still fill in by themselves if they come.':'Your AI agent is writing the replies. This page fills in by itself when they are ready; the Search results and Leads in comments pages keep working meanwhile.')+'</div>';if(S.desk.drafting)h+='<div class="msg">'+esc(S.desk.drafting)+'</div>';return h}
+function noticeHtml(){var h='';if(S.desk.agentWaiting)h+='<div class="warn">'+(S.desk.agentLate?'Your AI agent has not sent the replies yet. If it stopped, ask it in its chat to fill in the replies on the reply desk; meanwhile you can write them yourself here. They still fill in by themselves if they come.':'Your AI agent is writing the replies. The reply boxes open when they are ready; the Search results and Leads in comments pages keep working meanwhile.')+'</div>';if(S.desk.drafting)h+='<div class="msg">'+esc(S.desk.drafting)+'</div>';return h+progressHtml()}
+// the drafting's progress, under the notice: how far, the time passed and about how long is left
+// (the AI agent sends all its replies at once, so its bar follows an estimate; Llama's counts replies)
+function mmss(ms){var t=Math.max(0,Math.round(ms/1000));return Math.floor(t/60)+':'+('0'+t%60).slice(-2)}
+function leftSaid(ms){return ms<60000?'less than a minute':'about '+Math.ceil(ms/60000)+' min'}
+function progressHtml(){var p=S.desk.progress;if(!p||(p.by==='agent'&&S.desk.agentLate))return '';var now=Date.now()-skew,el=Math.max(0,now-p.startedAt),pct,left,txt;
+  if(p.by==='llama'){var per=p.perMs||60000,cur=Math.min(per*0.95,Math.max(0,now-(p.itemStartedAt||now))),all=p.total*per,got=p.done*per+cur;pct=all?got/all:0;left=Math.max(0,all-got);txt=p.done+' of '+plural(p.total,'reply','replies')+' drafted'}
+  else{var est=p.estimateMs||60000;pct=Math.min(0.95,el/est);left=est-el;txt='Drafting '+plural(p.total,'reply','replies')+' (they arrive together)'}
+  var n=Math.round(pct*100);return '<div class="prog" role="progressbar" aria-label="Drafting the replies" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+n+'"><div style="width:'+n+'%"></div></div><p class="note">'+txt+' · '+mmss(el)+' passed · '+(left>0?leftSaid(left)+' left':'taking longer than estimated')+'</p>'}
+// a reply the AI is still writing: its box stays grey and its buttons do nothing until the draft comes
+function busy(id){var q=S.desk.items[id]||{},x=S.items[id]||{};if(!id||(q.drafts&&q.drafts.length)||q.failed||x.care||String(q.text||'').trim()||q.status!=='todo')return false;
+  if(S.desk.agentWaiting)return !S.desk.agentLate&&(S.desk.agentIds||[]).indexOf(id)>=0;
+  return S.desk.mode==='llama'&&!!S.desk.progress}
 function renderReply(){var s=S.desk.selected,items=S.items;
   if(!s.length){app.innerHTML=nav()+'<h1>Reply desk</h1><p class="empty">Nothing selected yet. Tick posts in <a href="?t='+T+'&view=results">Search results</a> or comments in <a href="?t='+T+'&view=leads">Leads in comments</a>, then choose how to write the replies.</p>';return}
   var id=current(),x=items[id]||{},d=S.desk.items[id]||{text:'',drafts:[],status:'todo'};
@@ -398,22 +419,23 @@ function renderReply(){var s=S.desk.selected,items=S.items;
   h+='<div class="row"><button data-a="finish">I’m done: close the reply desk</button><span class="note">Tick more on the Search results or Leads in comments page (the links at the top) any time; they join this list.</span></div>';
   h+='<div id="notice">'+noticeHtml()+'</div>';
   h+='<div class="desk"><div class="list" id="list">'+s.map(function(i){var y=items[i]||{},q=S.desk.items[i]||{},k=q.status||'todo';var dk=k==='todo'&&q.drafts&&q.drafts.length?'ready':k;
-    return '<button data-open="'+esc(i)+'" class="'+(i===id?'on':'')+'"><span class="meta"><span class="dot '+esc(dk)+'"></span>'+esc(LABELS[y.platform]||y.platform)+' · '+(y.kind==='comment'?'comment':'post')+(q.drafting?' · drafting…':'')+'</span><span class="t">'+esc(clip(y.text,80))+'</span></button>'}).join('')+'</div>';
+    return '<button data-open="'+esc(i)+'" class="'+(i===id?'on':'')+'"><span class="meta"><span class="dot '+esc(dk)+'"></span>'+esc(LABELS[y.platform]||y.platform)+' · '+(y.kind==='comment'?'comment':'post')+'<span class="dr">'+(q.drafting||busy(i)?' · drafting…':'')+'</span></span><span class="t">'+esc(clip(y.text,80))+'</span></button>'}).join('')+'</div>';
   h+='<div class="card" id="editor"></div></div>';
   app.innerHTML=h;var l=document.getElementById('list');if(l)l.dataset.sig=s.join();renderEditor(true)}
 function renderEditor(force){var id=current(),x=S.items[id]||{},d=S.desk.items[id]||{text:'',drafts:[],status:'todo',flags:[]};var ed=document.getElementById('editor');if(!ed)return;
-  var ta=document.getElementById('reply');
-  if(!force&&ta&&ed.dataset.id===id){ if(!dirty&&document.activeElement!==ta&&d.text&&ta.value!==d.text){ta.value=d.text;count()} renderDraftButtons(d); return }
-  ed.dataset.id=id;dirty=false;var u=link(x.url),lbl=(ACTION[x.platform]||{})[x.kind]||'Reply';
+  var ta=document.getElementById('reply'),b=busy(id);
+  if(!force&&ta&&ed.dataset.id===id&&ed.dataset.busy===String(b)){ if(!dirty&&document.activeElement!==ta&&d.text&&ta.value!==d.text){ta.value=d.text;count()} renderDraftButtons(d); return }
+  ed.dataset.id=id;ed.dataset.busy=String(b);ed.classList.toggle('busy',b);dirty=false;var u=link(x.url),lbl=(ACTION[x.platform]||{})[x.kind]||'Reply';
   var h='<div class="meta"><span class="chip">'+esc(LABELS[x.platform]||x.platform)+'</span> '+(x.kind==='comment'?'Comment by '+esc(x.author||'someone')+' on a post':'Post'+(x.author?' by '+esc(x.author):''))+(x.group?' · '+esc(x.group):'')+(u?' · <a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">open it</a>':'')+'</div>';
   if(x.kind==='comment')h+='<div class="orig parent">'+esc(clip(x.parentText,400))+'</div>';
   if(x.care)h+='<div class="warn">'+esc(CARE_NOTE)+' No draft is written for it automatically.</div>';
   if(x.onSeller)h+='<div class="warn">'+esc(SELLER_NOTE)+'</div>';
   if(x.platform==='tiktok'){var lt=lastOn('tiktok',id),ago=lt?Math.floor((Date.now()-lt)/60000):null;h+='<div class="note">'+esc(TIKTOK_NOTE)+(ago!==null&&ago<15?' <b>Your last TikTok reply went out '+(ago<1?'less than a minute':plural(ago,'minute'))+' ago.</b>':'')+'</div>'}
   h+='<div class="orig txt">'+esc(clip(x.text,2000))+'</div>';
-  h+='<div class="row drafts" id="drafts"></div><textarea id="reply" placeholder="Write your reply…">'+esc(d.text||'')+'</textarea>';
+  if(b)h+='<div class="note"><b>'+(S.desk.agentWaiting?'Your AI agent':'Llama')+' is writing this reply.</b> Its box opens when the draft is ready.</div>';
+  h+='<div class="row drafts" id="drafts"></div><textarea id="reply"'+(b?' disabled placeholder="Being drafted…"':' placeholder="Write your reply…"')+'>'+esc(d.text||'')+'</textarea>';
   h+='<div class="row"><span class="note" id="count"></span><span class="flags" id="flags"></span></div>';
-  h+='<div class="row"><button class="primary" id="send">'+esc(lbl)+'</button><button id="posted">Mark as posted ✓</button><button id="skip">Skip</button>'+(S.desk.mode==='llama'?'<button id="redraft">New Llama draft</button>':'')+'</div>';
+  var off=b?' disabled':'';h+='<div class="row"><button class="primary" id="send"'+off+'>'+esc(lbl)+'</button><button id="posted"'+off+'>Mark as posted ✓</button><button id="skip"'+off+'>Skip</button>'+(S.desk.mode==='llama'?'<button id="redraft">New Llama draft</button>':'')+'</div>';
   h+='<div class="note">The button puts the reply into '+esc(LABELS[x.platform]||'the platform')+'’s reply box (and copies it) in another tab of this window. You press '+esc(LABELS[x.platform]||'the platform')+'’s own button there, then come back here and press <b>Mark as posted</b>.</div>';
   if(msg&&msg.id===id)h+='<div class="msg">'+msg.html+'</div>';
   ed.innerHTML=h;renderDraftButtons(d);count();
@@ -436,6 +458,7 @@ function renderDraftButtons(d){var b=document.getElementById('drafts');if(!b)ret
 function count(){var t=document.getElementById('reply'),c=document.getElementById('count');if(!t||!c)return;var w=t.value.trim()?t.value.trim().split(/\s+/).length:0;var x=S.items[current()]||{},lim={x:280,tiktok:150}[x.platform];c.textContent=w+' words · '+t.value.length+' characters'+(lim?' (limit '+lim+')':'')}
 function wire(){
   app.onclick=function(e){var a=e.target.closest('[data-a]');if(a){e.preventDefault();if(a.dataset.ask&&!confirm(SETUP_ASK))return;act({type:a.dataset.a});return}
+    var tj=e.target.closest('[data-tj]');if(tj){e.preventDefault();tj.disabled=true;api('action',{type:tj.dataset.tj,url:tj.dataset.url||''}).then(function(r){if(r&&r.error)alert(r.error);if(r&&r.html)tjMsg=r.html;return poll(true)}).then(function(){if(VIEW==='results'){buildResults();syncChecks()}});return}
     var rs=e.target.closest('[data-restore]');if(rs){e.preventDefault();rs.disabled=true;act({type:'restore',id:rs.dataset.restore});return}
     var f=e.target.closest('[data-fold]');if(f){app.querySelectorAll('details.post').forEach(function(d){d.open=f.dataset.fold==='1'});return}
     var o=e.target.closest('[data-open]');if(o){open(o.dataset.open)}};
@@ -447,8 +470,8 @@ function render(){if(VIEW==='reply'){if(!built){built=true;renderReply()}else{re
   else{if(!built){built=true;VIEW==='leads'?buildLeads():buildResults()}syncChecks()}renderBar()}
 function renderList(){var l=document.getElementById('list');if(!l||l.dataset.sig!==S.desk.selected.join()){renderReply();return}
   var nb=document.getElementById('notice'),nh=noticeHtml();if(nb&&nb.innerHTML!==nh)nb.innerHTML=nh;
-  S.desk.selected.forEach(function(i){var q=S.desk.items[i]||{},k=q.status||'todo',dk=k==='todo'&&q.drafts&&q.drafts.length?'ready':k,b=l.querySelector('[data-open="'+i+'"] .dot');if(b)b.className='dot '+dk})}
-function poll(once){return api('state').then(function(s){lost=0;var first=!S;S=s;if(first)document.title={results:'Search Results',leads:'Leads in Comments',reply:'Reply Desk'}[VIEW]||'Reply Desk';
+  S.desk.selected.forEach(function(i){var q=S.desk.items[i]||{},k=q.status||'todo',dk=k==='todo'&&q.drafts&&q.drafts.length?'ready':k,b=l.querySelector('[data-open="'+i+'"] .dot');if(b)b.className='dot '+dk;var r=l.querySelector('[data-open="'+i+'"] .dr');if(r)r.textContent=q.drafting||busy(i)?' · drafting…':''})}
+function poll(once){return api('state').then(function(s){lost=0;var first=!S;S=s;if(s.now)skew=Date.now()-s.now;if(first)document.title={results:'Search Results',leads:'Leads in Comments',reply:'Reply Desk'}[VIEW]||'Reply Desk';
     if(first&&(S.desk.llama||{}).status==='unknown')api('action',{type:'llama-check'});render();if(S.closed){app.insertAdjacentHTML('afterbegin','<div class="warn">The reply desk is closed. You can close this window.</div>');bar.hidden=true;return}if(!once)setTimeout(poll,1500)})
   .catch(function(){if(once)return;if(++lost===3&&S&&!(S.desk&&S.desk.agentWaiting)){app.insertAdjacentHTML('afterbegin','<div class="warn">The reply desk has stopped. Your AI agent can open it again with: collect-browser.js report</div>');bar.hidden=true}setTimeout(poll,2000)})}
 wire();poll();

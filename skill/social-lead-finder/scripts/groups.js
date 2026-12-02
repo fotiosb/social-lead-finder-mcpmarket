@@ -124,6 +124,8 @@ const SALE_SLUG = /buy(?:and|n|&)?s[ae]ll|forsale|supplier|wholesale|factory|mar
 export const groupSlug = (url) => (String(url || '').match(/\/groups\/([^/?#]+)/) || [])[1] || '';
 /** Searches (its feed and keyword searches together) after which a group that gave no post at all is no longer worth searching. */
 export const GROUP_DRY_SEARCHES = 8;
+/** A group whose posts were all tips, tutorials or adverts, this many or more: taken out like a dry one. */
+export const JUNK_POSTS = 6;
 
 /**
  * Saved groups to take out on the next form, with why: 'sale' (a buy-and-sell group, a shop or a
@@ -137,6 +139,7 @@ export function staleGroups(groups = [], { names = {}, yields = {} } = {}) {
     const name = names[url] || ''; const slug = groupSlug(url); const y = yields[url];
     if ((name && SALE.test(name)) || (slug && !/^\d+$/.test(slug) && (SALE_SLUG.test(slug) || SALE.test(slug.replace(/[-_.]+/g, ' '))))) out.push({ url, why: 'sale', name });
     else if (y && y.searches >= GROUP_DRY_SEARCHES && !y.posts) out.push({ url, why: 'nothing', name, searches: y.searches });
+    else if (y && y.posts >= JUNK_POSTS && (y.junk || 0) >= y.posts) out.push({ url, why: 'tips', name, posts: y.posts });
   }
   return out;
 }
@@ -146,7 +149,9 @@ export function groupYields(yields = {}, jobs = []) {
   for (const j of jobs) {
     if (j.p !== 'facebook' || !j.group || j.hidden) continue;
     const y = next[j.group] || { searches: 0, posts: 0 };
-    next[j.group] = { searches: y.searches + 1, posts: y.posts + (j.fresh || 0) };
+    // junk: the tips, tutorials and adverts among its posts (nobody asks in them)
+    const junk = (y.junk || 0) + (j.junk || 0);
+    next[j.group] = { searches: y.searches + 1, posts: y.posts + (j.fresh || 0), ...(junk ? { junk } : {}) };
   }
   return next;
 }
