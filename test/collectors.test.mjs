@@ -80,7 +80,7 @@ test('hasLogin: the platform session cookie, on its own domain, not expired', ()
 
 test('searchUrl: each platform, with its date filter', () => {
   const now = Date.parse('2026-11-16T12:00:00Z');
-  assert.equal(cb.searchUrl('reddit', 'bluetooth adapter', 7), 'https://www.reddit.com/search/?q=bluetooth%20adapter&type=posts&sort=new&t=week');
+  assert.equal(cb.searchUrl('reddit', 'bluetooth adapter', 7), 'https://www.reddit.com/search/?q=bluetooth%20adapter&type=posts&sort=relevance&t=week');
   assert.equal(cb.searchUrl('quora', 'adapter price', 400), 'https://www.quora.com/search?q=adapter%20price&type=question');
   assert.equal(cb.searchUrl('facebook', 'dongle', 7, { group: 'https://www.facebook.com/groups/leedsgamers/' }), 'https://www.facebook.com/groups/leedsgamers/search/?q=dongle');
   assert.equal(cb.searchUrl('facebook', 'dongle'), 'https://www.facebook.com/search/posts/?q=dongle');

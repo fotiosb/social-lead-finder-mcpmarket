@@ -52,11 +52,80 @@ export const ASKS = /\b(?:can|could) (?:any|some)one\b|\bdoes anyone\b|\banyone 
  * question ("Which USB Wi-Fi adapter gets a signal through two walls?"). Such posts count as
  * leads too (the lead goal); sellers' rhetorical questions are for the AI agent's check to drop.
  */
-export function postAsks(text) {
+// someone saying they mean to buy, or asking for advice on it ("I am willing to buy a long range Wi-Fi adapter. What advice...")
+const BUYING = /\b(?:willing|planning|plan|want(?:ing)?|looking|thinking of|going|about|hoping|trying) to (?:buy|get|purchase|order|upgrade)\b|\bthinking (?:of|about) (?:buying|getting)\b|\b(?:what|any) advice\b|\bshould i (?:buy|get)\b|\bworth (?:buying|it|getting)\b/i;
+// a Quora question asks for something when it is about the writer's own need or a choice to buy,
+// not a general how-it-works question ("How does a mouse dongle work?")
+const OWN = /\b(?:i|i'm|im|i've|ive|my|me|mine|we|our)\b/i;
+const CHOICE = /\b(?:which|best|recommend\w*|buy|buying|purchase|worth|should|good|cheap\w*|price|cost|where|vs\.?|versus|better|advice|suggest\w*|alternative)\b/i;
+export function postAsks(text, platform = null) {
   const t = String(text || '').trim();
+  if (looksLikeHowTo(t, platform)) return false;
+  if (platform === 'quora') {
+    // every Quora post is a question: it counts when the writer needs something, or chooses what to buy
+    if (looksLikeAd(t)) return false;
+    const q = t.slice(0, 600);
+    return ASKS.test(q) || BUYING.test(q) || (/\?/.test(q) && (OWN.test(q) || CHOICE.test(q)));
+  }
+  if (looksLikeAd(t)) return false;
+  // a short video's caption that sells: questions put to the viewer ("No Wi-Fi on your PC? Just add this!")
+  if (VIDEO_PLATFORMS.has(platform) && videoAd(t)) return false;
   const first = (t.split(/\n|(?<=[.!?])\s/)[0] || '').trim();
-  return asksFor(t) || /\?$/.test(first);
+  // in a post, "price" or "interested" alone is how adverts talk; a post asks when it uses a
+  // comment lead's words (not "DM me": sellers write that) or puts a question
+  const own = t.slice(0, 600).replace(/\bdm me\b/gi, '');
+  // or the writer asks about their own choice later on ("... Still nothing. Should I just buy a USB adapter? Which one?")
+  const choice = OWN.test(own) && own.split(/(?<=[.!?])\s+/).some((s) => /\?\s*$/.test(s) && CHOICE.test(s));
+  return ASKS.test(own) || BUYING.test(own) || own.split(/(?<=[.!?])\s+/).some((s) => /\?\s*$/.test(s) && PRICEY.test(s)) || /\?$/.test(first) || choice;
 }
+
+// An advert or a shop's post: a phone number, "WhatsApp", "order now", "in stock", delivery offers,
+// a price list. Such a post is not someone asking, whatever its words.
+const AD = /(?:\b(?:whats\s?app|call\s*(?:\/|or)?\s*(?:text|sms)|order now|order yours|shop now|buy now|in stock|available now|now available|free (?:delivery|shipping)|we deliver|delivery (?:available|countrywide|nationwide|all over)|countrywide delivery|dm (?:to|for) (?:order|price|prices|more)|inbox (?:us|me) (?:for|to)|price\s*[:=]|prices? (?:start|from)|wholesale|retail price|limited stock|best price|affordable price|price on request)\b)|(?:\binterested\s*\?)|(?:\+?\d[\d\s-]{8,}\d)|(?:\b(?:ksh|ugx|tsh|ngn|ghs|zar|php|inr|rs\.?)\s?\d)|(?:[₦₵₹]\s?\d)/i;
+export const looksLikeAd = (text) => AD.test(String(text || '').slice(0, 1500));
+
+// A how-to, tip or news post: a group's admins publish these ("Bluetooth not working? Try these 6
+// fixes!", "DID YOU KNOW? ...", "How to install a printer - step-by-step guide", numbered or ticked
+// steps, hashtags). Its headline is often a question, but nobody is asking: live test 14 found 25 such
+// posts in Facebook "Tips and Tricks" groups and 12 of them were counted as asking. Never a lead itself
+// (its comments can still hold one). A Quora question and a short title are never taken for one.
+const HOWTO = /\b(?:fix it\b|try (?:these|this|the following)\b|(?:\d+|three|four|five|six|seven|eight|nine|ten) (?:easy |quick |simple |best |proven |practical |possible )?(?:ways|methods|solutions|fixes|tips|steps|tricks)\b|how to (?:fix|install|enable|disable|update|use|check|find|connect|set ?up|transfer|turn|lock|access|speed|remove|reset|get rid)\b|step[- ]by[- ]step|(?:complete|quick|ultimate|beginner'?s?|simple|full) (?:\w+ )?guide\b|did you know\b|here(?:'s| is| are) (?:how|what|some|a few|\d+|the (?:fix|steps|solution))\b|follow (?:these|this|the) (?:\w+ )?(?:steps|guide)|don'?t (?:panic|worry)\b|troubleshooting (?:steps|tips|method|guide)|learn how\b|possible solutions\b|quick (?:fixes|tips|troubleshooting)|(?:tips|tricks) (?:and|&) (?:tricks|tips))/gi;
+const STEP_LINE = /^\s*(?:\d{1,2}[.)]|[1-9]\uFE0F?\u20E3|\u2705|\u2714\uFE0F?|\u{1F449}|\u{1F539}|\u{1F538}|\u25AA\uFE0F?|\u2022|\*|-)\s*\S/mu;
+// the writer's own trouble ("I've tried 1. ... 2. ... still nothing, any ideas?"): someone asking
+const OWN_TROUBLE = /\b(?:i'?ve tried|i tried|i have tried|help me|any ideas|please help|anyone (?:know|else|help)|what (?:should|can|do) i do|my (?:pc|laptop|computer|wifi|wi-fi|bluetooth)\b[^.?!\n]{0,40}\b(?:won'?t|doesn'?t|isn'?t|not|stopped|keeps))/i;
+export function looksLikeHowTo(text, platform = null) {
+  if (platform === 'quora') return false;
+  const t = String(text || '').slice(0, 2500);
+  if (t.length < 160 || OWN_TROUBLE.test(t)) return false;
+  const phrases = new Set((t.match(HOWTO) || []).map((m) => m.toLowerCase())).size;
+  const steps = t.split('\n').filter((l) => STEP_LINE.test(l)).length;
+  const tags = (t.match(/(?:^|\s)#[\p{L}\p{N}_]{2,}/gu) || []).length;
+  return phrases >= 2 || (phrases >= 1 && (steps >= 2 || tags >= 3 || t.length > 400)) || (steps >= 3 && tags >= 2);
+}
+
+// TikTok and Instagram: most results for a product are sellers' and affiliates' videos, whose
+// captions open with a question to the viewer. A caption is an advert when it is marked as one
+// (paid partnership, #ad, #tiktokshop, "link in bio"), tells the viewer to get or try "this", or
+// asks the viewer about their own problem ("your PC", "tu PC", "gusto mo") and then offers the answer.
+const VIDEO_PLATFORMS = new Set(['tiktok', 'instagram']);
+const VIDEO_AD = /(?:paid partnership|\bsponsored\b|#(?:ad|ads|sponsored|partner|affiliate|tiktokshop\w*|tiktokmademebuyit|amazonfinds?\w*|founditonamazon|amazonmusthaves?|shopee\w*|lazada\w*|musthaves?|gadgets?|techgadgets?|techfinds?|giftideas?)\b|\blink in (?:my )?bio\b|\btap the (?:link|basket|cart)\b|\b(?:yellow|orange) (?:basket|cart)\b|\bcheck(?:ing)? ?out\b|\bget (?:this|yours|one|it) (?:now|today|here)\b|\b(?:just )?(?:add|get|try|grab|use) this\b|\bupgrade your\b|\bbilh(?:in|an) (?:mo )?na\b|\border (?:na|now)\b|\bc[oó]mpralo\b|\blo arreglas\b|\bunboxing\b|\bavailable (?:at|on|in) (?:our|my|the) (?:store|shop)\b|\bdiscount code\b|\buse (?:my |our )?code\b)/i;
+const TO_VIEWER = /\b(?:your|you're|tu|tus|mo|ka ba|ikaw)\b/i;
+export function videoAd(text) {
+  const t = String(text || '').slice(0, 1500);
+  if (VIDEO_AD.test(t)) return true;
+  // a question to the viewer, then something more (the offer): "Struggling with WiFi on your desktop PC? This little gadget..."
+  const qs = t.split(/(?<=[?¿!])\s+/);
+  return qs.some((s, i) => /\?/.test(s) && TO_VIEWER.test(s) && i < qs.length - 1 && qs.slice(i + 1).join(' ').replace(/#\S+/g, '').trim().length > 0);
+}
+
+/**
+ * Words about self-harm or suicide in a post or comment (often only slang for frustration, as in a
+ * hashtag, but never something to answer with a sales reply): the reply desk marks such an item, so
+ * the user answers it as a person, kindly, or not at all; no reply is written for it automatically.
+ */
+const CARE = /(?:\b(?:kill(?:ing)? my ?self|kms\b|suicid\w*|self[- ]?harm\w*|end (?:it all|my life)|want(?:ed)? to die|don'?t want to (?:live|be alive)|no reason to live|cut(?:ting)? myself|hurt(?:ing)? myself)|#\w*(?:kill\w*myself|suicid\w*|selfharm\w*|wanttodie)\w*)/i;
+export const needsCare = (text) => CARE.test(String(text || ''));
+export const CARE_NOTE = 'Take care: this mentions self-harm or suicide (maybe only as slang). Do not answer it with a sales reply. If you answer, answer as a person, kindly; if it may be serious, point to local help (for example a crisis line).';
 
 // a comment showing interest in the subject: praise, a positive word, wanting it, "I was looking for"
 const INTEREST = /\b(?:love|loving|loved|lovely|like (?:these|this|them|it|that)|great|awesome|amazing|beautiful|gorgeous|stunning|nice|cool|cute|helpful|useful|informative|insightful|interesting|fascinating|inspiring|thanks|thank you|well done|good job|so good|perfect|obsessed|want (?:these|this|them|one|it|that)|need (?:these|this|them|one|it|that)|i want|i need|wish i had|must have|must-have|been looking|been wanting|i was looking|i'?m looking|i am looking|gonna (?:get|buy|try)|going to (?:get|buy|try)|will (?:get|buy|try)|on my (?:list|wishlist)|wishlist|saved this|saving this)\b/i;
@@ -127,6 +196,29 @@ function closeTogether(words, toks) {
   return true;
 }
 
+// a problem with the thing the business's products give ("bluetooth not working", "Wi-Fi keeps
+// dropping", "no wifi adapter found"): such posts name no product, yet a buyer may be behind them
+const PROBLEM = /^(?:not (?:working|connecting|showing|detected|found|recogni[sz]ed|turning on|available)|doesn'?t (?:work|connect|show|turn)|does not (?:work|connect|show|turn)|isn'?t (?:working|connecting|showing)|is not (?:working|connecting|showing)|won'?t (?:work|connect|pair|turn|show)|can'?t (?:connect|find|pair)|cannot (?:connect|find|pair)|stopped working|keeps? (?:dropping|disconnecting|cutting|turning)|disconnect\w*|drops?|dropping|issues?|problems?|trouble|missing|gone|disappeared|broken|died|dead|weak|slow|bad|poor|unstable|no signal|signal is weak)\b/;
+const NOT_CAPABILITY = new Set(['recommendation', 'recommend', 'looking', 'need', 'best', 'buy', 'cheap', 'good', 'new', 'quality', 'price', 'help', 'advice']);
+/** True when a word of `caps` (wifi, bluetooth...) comes right before or after a problem phrase ("my bluetooth stopped working", "issues with wifi"). */
+export function problemWith(text, caps) {
+  if (!caps.length) return false;
+  const t = String(text || '').toLowerCase().replace(/\bwi[\s-]+fi\b/g, 'wifi').replace(/[\u2018\u2019]/g, "'");
+  const words = t.match(/[\p{L}\p{N}']+/gu) || [];
+  for (let i = 0; i < words.length; i++) {
+    if (!caps.some((c) => sameWord(words[i], c))) continue;
+    // "bluetooth (on my pc) not working": the problem within the next 4 words; "issues with (my) bluetooth": the 3 before
+    const after = words.slice(i + 1, i + 9).join(' ');
+    for (let k = 0; k <= 4; k++) { const rest = words.slice(i + 1 + k, i + 9).join(' '); if (rest && PROBLEM.test(rest)) return true; }
+    const before = words.slice(Math.max(0, i - 4), i);
+    if (before.some((w, j) => PROBLEM.test(before.slice(j).join(' ')) && /^(?:issues?|problems?|trouble|weak|slow|bad|poor|unstable|broken|no|missing)$/.test(w))) return true;
+    if (/^no$/.test(words[i - 1] || '') || (after && /^(?:icon |option |adapter )?(?:missing|gone|disappeared)\b/.test(after))) return true;
+  }
+  return false;
+}
+/** The words naming what the products give: theme words of the keywords, not buying words ("wifi", "bluetooth", "adapter"). */
+export const capabilityWords = (keywords) => themeWords((keywords || []).map((k) => String(k).toLowerCase().replace(/\bwi[\s-]+fi\b/g, 'wifi'))).filter((w) => !NOT_CAPABILITY.has(w) && w.length > 2);
+
 export function keywordHits(text, keywords, { loose = false } = {}) {
   const t = String(text || '').toLowerCase();
   const words = t.match(/[\p{L}\p{N}]+/gu) || [];
@@ -136,7 +228,12 @@ export function keywordHits(text, keywords, { loose = false } = {}) {
     const toks = tokensOf(k);
     if (toks.length > 1 && words.some((w) => w.startsWith(toks.join('')))) return true;
     if (!toks.length) return t.includes(k);
-    return toks.length === 1 ? words.some((w) => sameWord(w, toks[0])) && inTheme(toks[0]) : closeTogether(words, toks);
+    if (toks.length === 1) return words.some((w) => sameWord(w, toks[0])) && inTheme(toks[0]);
+    if (closeTogether(words, toks)) return true;
+    // when an AI agent checks every post anyway (loose): a keyword of three or more words also
+    // matches with one of its words missing, but never its first ("Do you have to buy a Bluetooth
+    // adapter for PC?" for "bluetooth usb adapter"; live test 13 dropped such posts on Reddit)
+    return loose && toks.length >= 3 && toks.some((_, i) => i > 0 && closeTogether(words, toks.filter((__, k) => k !== i)));
   });
 }
 
@@ -147,7 +244,10 @@ export const topicTerms = (cfg = {}, extra = []) => [...new Set([...extra, ...(c
 export function onTopic(item, terms, { loose = false } = {}) {
   const text = String(item?.text || '').trim();
   if (!text) return false;
-  return keywordHits(text, terms, { loose }).length > 0;
+  if (keywordHits(text, terms, { loose }).length > 0) return true;
+  // when an AI agent checks every post anyway (loose): a problem with what the products give counts
+  // too ("bluetooth not working." in r/pchelp; live test 14 dropped it): the check decides
+  return loose && problemWith(text, capabilityWords(terms));
 }
 
 /** Reply and view counts as numbers ("2", "1.2K", "No answer yet" and 2 all read the same). */
@@ -362,7 +462,8 @@ export function scoreItem(item, cfg, now = Date.now()) {
     else if (days <= 14) { score += 1; reasons.push('posted in the last 2 weeks'); }
     else if (days > cfg.maxAgeDays) { score -= 3; reasons.push(`old (${Math.round(days)} days)`); }
   }
-  const loc = String(cfg.business?.location || '').split(/[,;/]/).map((s) => s.trim()).filter((s) => s.length > 2);
+  // the search's own area (none unless the user gave one for it; an older setup's location only without the form)
+  const loc = String((cfg.lastSearch ? cfg.lastSearch.area : cfg.business?.location) || '').split(/[,;/]/).map((s) => s.trim()).filter((s) => s.length > 2);
   const locHits = matches(termRegex(loc), text);
   if (locHits.length) { score += 2; reasons.push(`mentions ${locHits.join(', ')}`); }
   return { score, reasons, excluded: null };

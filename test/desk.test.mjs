@@ -86,11 +86,11 @@ test('reply desk: tick, write, the reply lands in the platform\'s own box (not s
 
     const done = cb.runDesk({ browser, run: runOf(`http://127.0.0.1:${site.port}`), opts: {} });
     let tabs = [];
-    for (let i = 0; i < 40 && tabs.length < 2; i++) { await new Promise((r) => setTimeout(r, 250)); tabs = (await real.pages()).filter((t) => desk.isDeskUrl(t.url())); }
+    for (let i = 0; i < 40 && tabs.length < 1; i++) { await new Promise((r) => setTimeout(r, 250)); tabs = (await real.pages()).filter((t) => desk.isDeskUrl(t.url())); }
     const urls = (await real.pages()).map((t) => t.url());
-    assert.deepEqual(tabs.map((t) => desk.deskView(t.url())).sort(), ['leads', 'results']);
+    assert.deepEqual(tabs.map((t) => desk.deskView(t.url())), ['results'], 'one desk tab (live 13: two showed the same page)');
     assert.ok(!urls.includes('http://127.0.0.1:9/?t=form'), 'the form tab (its page has stopped) becomes the Search results tab');
-    assert.equal(urls.length, 2, 'two tabs: Search results and Leads in comments');
+    assert.equal(urls.length, 1, 'one tab: Search results; the links at the top switch to Leads in comments');
     assert.ok(!urls.some((u) => u.includes('reddit.com')), 'the search tab closes');
 
     const results = tabs.find((t) => desk.deskView(t.url()) === 'results');
@@ -98,11 +98,15 @@ test('reply desk: tick, write, the reply lands in the platform\'s own box (not s
     await results.waitForSelector('input[data-id="p1"]');
     assert.match(await results.$eval('.bar', (b) => b.innerText), /Llama 3\.1 8B[\s\S]*My own AI agent/);
     await results.click('input[data-all="p1"]'); // "Select all on Reddit"
-    const leads = tabs.find((t) => desk.deskView(t.url()) === 'leads');
-    await leads.bringToFront();
-    await leads.waitForSelector('details.post input[data-all="c1"]');
-    await leads.click('details.post input[data-all="c1"]'); // all leads under this post
-    await new Promise((r) => setTimeout(r, 1800));
+    await new Promise((r) => setTimeout(r, 1200));
+    const resultsUrl = results.url();
+    await results.goto(resultsUrl.replace(/view=results/, 'view=leads').replace(/^([^?]*\?(?![^#]*view=).*)$/, '$1&view=leads'));
+    await results.waitForSelector('details.post input[data-all="c1"]');
+    await results.click('details.post input[data-all="c1"]'); // all leads under this post
+    await new Promise((r) => setTimeout(r, 1200));
+    await results.goto(resultsUrl);
+    await results.waitForSelector('input[data-id="p1"]');
+    await new Promise((r) => setTimeout(r, 800));
     assert.equal(await results.$eval('input[data-id="p1"]', (c) => c.checked), true);
 
     const base = new URL(results.url());
@@ -135,41 +139,58 @@ test('reply desk: tick, write, the reply lands in the platform\'s own box (not s
   } finally { console.log = log; await real.close(); await site.close(); }
 });
 
-test('reply desk, own AI agent: hands over with a brief (exit 6), then its drafts fill the forms', skipNoBrowser, async () => {
+test('reply desk, own AI agent: the desk stays open with a brief, and the drafts it saves fill the forms', skipNoBrowser, async () => {
   const site = await serve((req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(POST_PAGE); });
   const pp = require('puppeteer-core');
   const real = await pp.launch({ headless: true, executablePath: exe });
   const browser = new Proxy(real, { get: (t, k) => (k === 'disconnect' ? () => {} : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) });
   const log = console.log; const out = []; console.log = (...a) => out.push(a.join(' '));
   try {
-    fs.rmSync(desk.deskFile(), { force: true });
+    fs.rmSync(desk.deskFile(), { force: true }); fs.rmSync(desk.draftsFile(), { force: true });
     const run = runOf(`http://127.0.0.1:${site.port}`);
     const done = cb.runDesk({ browser, run, opts: {} });
     let tab;
     for (let i = 0; i < 40 && !tab; i++) { await new Promise((r) => setTimeout(r, 250)); tab = (await real.pages()).find((t) => desk.isDeskUrl(t.url())); }
-    const base = new URL(tab.url());
-    const api = (body) => fetch(`${base.origin}/desk/action?t=${base.searchParams.get('t')}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+    const base = new URL(tab.url()); const T = base.searchParams.get('t');
+    const api = (body) => fetch(`${base.origin}/desk/action?t=${T}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
     await api({ type: 'select', ids: ['p1', 'c1'], on: true });
     await api({ type: 'ai', ai: 'agent' });
     await api({ type: 'start', mode: 'agent' });
-    assert.equal(await done, 'agent');
-    assert.equal(process.exitCode, 6); process.exitCode = 0;
-    assert.ok(out.some((l) => l.startsWith('\nDRAFTS NEEDED')));
+    assert.ok(out.some((l) => l.startsWith('\nDRAFTS NEEDED')), 'the agent is asked');
     const brief = JSON.parse(fs.readFileSync(desk.draftsNeededFile(), 'utf8'));
     assert.deepEqual(brief.items.map((i) => [i.id, i.kind]), [['p1', 'post'], ['c1', 'comment']]);
     assert.match(brief.guidelines, /Never invent/);
+    assert.match(brief.instructions, /leadfinder\/drafts\.json/);
     assert.equal(JSON.parse(fs.readFileSync(path.join(ws.lf, 'config.json'), 'utf8')).replyAi, 'agent', 'the choice is remembered');
+    // the pages keep working while the agent writes (they used to go dead)
+    const st = await fetch(`${base.origin}/desk/state?t=${T}`).then((r) => r.json());
+    assert.equal(st.desk.agentWaiting, true);
+    const leads = await real.newPage(); await leads.goto(`${base.origin}/desk?t=${T}&view=leads`);
+    await leads.waitForFunction(() => /Leads in comments/.test(document.body.innerText));
+    const reply = await real.newPage(); await reply.goto(`${base.origin}/desk?t=${T}&view=reply`);
+    await reply.waitForFunction(() => /writing the replies/.test(document.body.innerText));
 
-    const file = path.join(ws.lf, 'agent-drafts.json');
-    fs.writeFileSync(file, JSON.stringify([{ id: 'p1', drafts: ['Ask for three written quotes.', 'Check reviews first.'] }, { id: 'c1', drafts: ['Sorry to hear it; check they are insured.'] }]));
-    const again = cb.runDesk({ browser, run, opts: {}, draftsFile: file });
-    let reply;
-    for (let i = 0; i < 40 && !reply; i++) { await new Promise((r) => setTimeout(r, 250)); reply = (await real.pages()).find((t) => desk.isDeskUrl(t.url()) && desk.deskView(t.url()) === 'reply'); }
-    assert.ok(reply, 'the reply desk opens on the drafts');
+    // an answer to another request is not taken; the right one fills the desk in by itself
+    fs.writeFileSync(desk.draftsFile(), JSON.stringify({ requestId: 'nope', drafts: [{ id: 'p1', drafts: ['Wrong one.'] }] }));
+    await new Promise((r) => setTimeout(r, 2600));
+    fs.writeFileSync(desk.draftsFile(), JSON.stringify({ requestId: brief.requestId, drafts: [{ id: 'p1', drafts: ['Ask for three written quotes.', 'Check reviews first.'] }, { id: 'c1', drafts: ['Sorry to hear it; check they are insured.'] }] }));
     await reply.bringToFront();
-    await reply.waitForFunction(() => document.querySelector('#reply')?.value === 'Ask for three written quotes.');
+    await reply.waitForFunction(() => document.querySelector('#reply')?.value === 'Ask for three written quotes.', { timeout: 15000 });
     assert.equal(await reply.$$eval('#drafts button', (b) => b.length), 2, 'both drafts can be picked');
-    const b2 = new URL(reply.url());
+    assert.ok(out.some((l) => /Drafts from your AI agent: 2 of 2 replies filled in/.test(l)), 'counts every reply that has drafts');
+    assert.match(await reply.evaluate(() => document.body.innerText), /Answer, don.t advertise/);
+    await api({ type: 'finish' });
+    assert.equal(await done, 'finished');
+    await leads.close(); await reply.close(); // the first desk's tabs (its server is gone)
+
+    // with the desk closed, report --drafts still opens it on the drafts
+    const file = path.join(ws.lf, 'agent-drafts.json');
+    fs.writeFileSync(file, JSON.stringify([{ id: 'p1', drafts: ['Ask for three written quotes.'] }]));
+    const again = cb.runDesk({ browser, run, opts: {}, draftsFile: file });
+    let r2;
+    for (let i = 0; i < 40 && !r2; i++) { await new Promise((r) => setTimeout(r, 250)); r2 = (await real.pages()).find((t) => desk.isDeskUrl(t.url()) && desk.deskView(t.url()) === 'reply' && new URL(t.url()).searchParams.get('t') !== T); }
+    assert.ok(r2, 'the reply desk opens on the drafts');
+    const b2 = new URL(r2.url());
     await fetch(`${b2.origin}/desk/action?t=${b2.searchParams.get('t')}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'finish' }) });
     assert.equal(await again, 'finished');
   } finally { console.log = log; await real.close(); await site.close(); }

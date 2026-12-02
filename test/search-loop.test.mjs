@@ -27,11 +27,12 @@ const FAST = { load: [0, 0], scroll: [0, 0], read: [0, 0], readChance: 0, betwee
 function searchPage({ first = 5, more = 0, max = first, off = 0, onTopic = true }) {
   return `<!doctype html><html><body style="margin:0"><div id="list"></div><script>
   const q = new URLSearchParams(location.search).get('q').replace(/\\W+/g, '-');
+  const h = Math.abs([...q].reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7)) % 997; // short: a long number reads as a phone number (an advert) // each search its own posts (the same text twice is one post)
   const list = document.getElementById('list'); let n = 0;
   function add(k) { for (let i = 0; i < k && n < ${max}; i++, n++) {
     const d = document.createElement('div'); d.style.height = '220px';
     d.innerHTML = '<a href="/' + (${onTopic} ? 'What-is-the-price-of-a-good-wifi-adapter-' : 'Is-the-wifi-on-trains-good-enough-') + q + '-' + n + '">'
-      + (${onTopic} ? 'What is the price of a good wifi adapter in Leeds, case ' + n + '?' : 'Is the wifi on trains good enough for remote work, or do I need a phone adapter at any price, case ' + n + '?')
+      + (${onTopic} ? 'What is the price of a good wifi adapter in Leeds, case ' + h + '-' + n + '?' : 'Is the wifi on trains good enough for remote work, or do I need a phone adapter at any price, case ' + h + '-' + n + '?')
       + '</a><div>' + (n % 2 ? 'No answer yet' : '2 answers') + '</div>';
     list.append(d); } }
   for (let i = 0; i < ${off}; i++) { const d = document.createElement('div'); d.innerHTML = '<a href="/Will-cafes-pay-a-higher-price-for-the-wifi-' + q + i + '">Will cafes pay a higher price for the wifi now that every phone needs a travel adapter?</a><div>1 answer</div>'; list.append(d); }
@@ -59,7 +60,8 @@ async function runWith(html, { target, idleMin = 10, keywords = ['wifi adapter p
     const jobs = keywords.map((kw) => ({ p: 'quora', kw, group: null }));
     const log = console.log; console.log = () => {};
     try {
-      return await cb.runJobs({ browser, page, jobs, days: 30, scrolls: 1, pace: FAST, opts: {}, done: new Set(), sweepId: 'test', skipped: [], target, idleMin, terms: keywords,
+      // headless: no window to minimize (a minimized headless page stops loading on scroll)
+      return await cb.runJobs({ browser, page, jobs, days: 30, scrolls: 1, pace: FAST, opts: { 'no-minimize': true }, done: new Set(), sweepId: 'test', skipped: [], target, idleMin, terms: keywords,
         withComments, cfg: { keywords, offerings: ['usb wifi adapters'], minScore: 4 }, known, ui, deadline });
     } finally { console.log = log; }
   } finally { await browser.close(); }
@@ -70,7 +72,7 @@ test('search loop: keeps scrolling until the platform has the posts wanted, then
   const r = await runWith(searchPage({ first: 4, more: 4, max: 60, off: 3 }), { target: 12 });
   const items = saved(r);
   assert.equal(items.length, 12, "exactly the number wanted, never more");
-  assert.match(r.lines[0], /Quora: 12 of 12 posts from 2 of 2 searches \(reached 12\); 6 off-topic left out/);
+  assert.match(r.lines[0], /Quora: 12 of 12 posts from 2 of 2 searches; reached 12; 6 off-topic left out/);
   assert.ok(items.every((i) => /price of a good wifi adapter/i.test(i.text)), 'off-topic questions are not saved');
   assert.ok(items.some((i) => i.foundVia === 'usb wifi dongle') && items.some((i) => i.foundVia === 'wifi adapter price'), 'the keywords share the target');
   assert.ok(items.every((i) => typeof i.comments === 'number'), 'answer counts are numbers');
@@ -81,13 +83,17 @@ test('search loop: keeps scrolling until the platform has the posts wanted, then
 test('search loop: stops a platform when its results run out', skipNoBrowser, async () => {
   const r = await runWith(searchPage({ first: 5 }), { target: 100 });
   assert.equal(saved(r).length, 10);
-  assert.match(r.lines[0], /10 of 100 posts from 2 of 2 searches \(all its searches done\)/);
+  assert.match(r.lines[0], /10 of 100 posts from 2 of 2 searches; all its searches done/);
 });
 
-test('search loop: stops a platform after the minutes without a new result', skipNoBrowser, async () => {
-  const r = await runWith(searchPage({ first: 3, more: 3, max: 400, onTopic: false }), { target: 5, idleMin: 0.002 });
+test('search loop: stops a platform after the minutes without a new result, and MIN_DRY_SEARCHES searches without one', skipNoBrowser, async () => {
+  const keywords = ['wifi adapter price', 'usb wifi dongle', 'wifi adapter for pc', 'usb wifi adapter', 'wifi dongle', 'long range wifi adapter', 'wifi 6 adapter', 'dual band wifi adapter', 'wifi adapter antenna'];
+  const r = await runWith(searchPage({ first: 3, more: 3, max: 400, onTopic: false }), { target: 5, idleMin: 0.002, keywords });
   assert.equal(r.saved.length, 0, 'nothing on-topic, nothing saved');
-  assert.match(r.lines[0], /0 of 5 posts from 1 of 2 searches \(stopped: no new post for/);
+  const m = r.lines[0].match(/0 of 5 posts from (\d+) of 9 searches; stopped: no new post for/);
+  assert.ok(m, r.lines[0]);
+  // live test 14: Reddit moved on after about 4 empty searches; now 6 at least
+  assert.ok(Number(m[1]) >= cb.MIN_DRY_SEARCHES && Number(m[1]) < 9, r.lines[0]);
 });
 
 test('targetOf and idleOf keep the form numbers in range (idle at most 60 minutes)', () => {
@@ -104,12 +110,13 @@ test('comments: each post with answers is opened and the answers asking for the 
   const r = await runWith(searchPage({ first: 4 }), { target: 4, keywords: ['wifi adapter price'], withComments: true });
   assert.equal(r.found.quora.length, 4);
   assert.equal(r.commentsRead, 2, 'only the 2 posts with answers are opened');
-  assert.equal(r.leads.length, 2, JSON.stringify(r.leads.map((l) => l.comment.text)));
+  // the same answer text under both questions (as a copy-pasted Quora answer) is one lead, not two
+  assert.equal(r.leads.length, 1, JSON.stringify(r.leads.map((l) => l.comment.text)));
   assert.ok(r.leads.every((l) => /recommend a wifi adapter/.test(l.comment.text) && l.comment.author === 'Sam Lee' && l.comment.score >= 4));
   const raw = JSON.parse(fs.readFileSync(r.saved.find((f) => /quora-comments-browser/.test(f)), 'utf8'));
   assert.equal(raw.posts.length, 2);
   assert.equal(raw.posts[0].response.comments.length, 2, 'all answers are saved; ranking scores them again');
-  assert.ok(r.lines.some((l) => /comments read on 2 of 2 posts with replies: 4 comments, 2 potential leads/.test(l)), r.lines.join(' | '));
+  assert.ok(r.lines.some((l) => /comments read on 2 of 2 posts with replies: 4 comments, 1 potential lead\b/.test(l)), r.lines.join(' | '));
 });
 
 
@@ -184,4 +191,48 @@ test('verification check: once completed, the keywords that found nothing before
   const items = saved(r);
   assert.ok(items.some((i) => i.foundVia === 'wifi adapter price'), 'the first keyword was searched again after the check');
   assert.ok(items.some((i) => i.foundVia === 'usb wifi dongle'));
+});
+
+test('quora: a search with the date range that finds no results is done once more without it, and its questions count', skipNoBrowser, async () => {
+  const empty = '<!doctype html><html><body><p>We couldn\'t find any results.</p></body></html>';
+  const full = searchPage({ first: 3 });
+  const seen = [];
+  const r = await runWith(null, { target: 0, keywords: ['wifi adapter price'], idleMin: 5, pageFor: (u) => { seen.push(u); return /[?&]time=/.test(u) ? empty : full; } });
+  assert.ok(seen.some((u) => /time=year/.test(u)) && seen.some((u) => !/time=/.test(u)), seen.join(' '));
+  assert.equal(r.found.quora.length, 3, 'the questions from the search without the date range');
+  assert.deepEqual(r.jobs.map((j) => [!!j.anyTime, j.fresh, j.early || null]), [[false, 0, 'no results'], [true, 3, null]]);
+  assert.match(r.lines[0], /from 1 of 1 search/, 'the second try is not counted as another search');
+});
+
+test('time share: with a time limit, a platform that keeps finding posts moves on when its share is used, so the next platform is searched', skipNoBrowser, async () => {
+  const pp = require('puppeteer-core');
+  const browser = await pp.launch({ headless: true, executablePath: exe, defaultViewport: { width: 1000, height: 700 } });
+  const lines = [];
+  try {
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request', (r) => (r.isNavigationRequest() ? r.respond({ status: 200, contentType: 'text/html', body: /\/search\?/.test(r.url()) ? searchPage({ first: 3 }) : '<html><body>home</body></html>' }) : r.abort()));
+    const kws = Array.from({ length: 40 }, (_, i) => `wifi adapter price ${i}`);
+    const jobs = [...kws.map((kw) => ({ p: 'quora', kw, group: null })), { p: 'reddit', kw: 'wifi adapter price', group: null }];
+    const SLOW = { ...FAST, between: [1, 1] }; // a second between searches: 40 of them take longer than Quora's share
+    const log = console.log; console.log = (...a) => lines.push(a.join(' '));
+    let r;
+    try {
+      r = await cb.runJobs({ browser, page, jobs, days: 30, scrolls: 1, pace: SLOW, opts: { 'no-minimize': true }, done: new Set(), sweepId: 'test', skipped: [], target: 0, idleMin: 10,
+        terms: ['wifi adapter price'], withComments: false, cfg: { keywords: ['wifi adapter price'], minScore: 4 }, deadline: Date.now() + 24000, platformOrder: ['quora', 'reddit'] });
+    } finally { console.log = log; }
+    assert.ok(lines.some((l) => /its share of the time left: about \d+ minutes/.test(l)), 'the log says the share');
+    assert.ok(r.lines.some((l) => /^Quora: .*moved on: its share of the time is used/.test(l)), r.lines.join(' | '));
+    assert.ok(r.searched.includes('reddit'), 'the next platform got its turn');
+  } finally { await browser.close(); }
+});
+
+test('Stop: the waits between searches end at once', async () => {
+  cb.setHalted(true);
+  const t = Date.now();
+  try {
+    await cb.runJobs({ browser: null, page: null, jobs: [{ p: 'quora', kw: 'x', group: null }, { p: 'reddit', kw: 'x', group: null }], days: 30, scrolls: 1,
+      pace: { ...FAST, platform: [30, 30] }, opts: {}, done: null, sweepId: null, skipped: [], ui: { stopped: () => false, skipped: (p) => p === 'quora' }, target: 0 }).catch(() => {});
+  } finally { cb.setHalted(false); }
+  assert.ok(Date.now() - t < 5000, 'no 30-second wait between platforms');
 });

@@ -61,18 +61,26 @@ export function loadSettings(opts = {}) {
   if (typeof opts.model === 'string') llm.model = opts.model;
   llm.baseUrl = llm.baseUrl.replace(/\/+$/, '');
   return {
-    business: cfg.business || {}, offerings: list(cfg.offerings), leadProfile: cfg.leadProfile || '',
+    business: cfg.business || {}, offerings: list(cfg.offerings), leadProfile: cfg.leadProfile || '', area: searchArea(cfg),
     subjectMatter: cfg.subjectMatter || '', keywords: list(cfg.keywords), reply, llm, minScore: cfg.minScore ?? 4, drafting: cfg.drafting || 'agent',
   };
 }
 
+/**
+ * The area of the search, only when the user gave one for it (the form's area field, or --area):
+ * with the form, an area saved in an older setup is not used, so a search stays area-agnostic
+ * and a reply never claims a place the user did not ask for.
+ */
+export const searchArea = (cfg = {}) => String((cfg.lastSearch ? cfg.lastSearch.area : cfg.business?.location) || '').trim();
+
 function context(s) {
   const b = s.business || {};
+  const area = s.area ?? '';
   return [
     b.description && `What is promoted: ${b.description}`,
     b.name && `Name: ${b.name}`,
     s.offerings?.length && `Products or services: ${s.offerings.join('; ')}`,
-    b.location && `Area: ${b.location}`,
+    area && `Area: ${area}`,
     s.leadProfile && `Good leads: ${s.leadProfile}`,
     s.subjectMatter && `Subject matter: ${s.subjectMatter}`,
   ].filter(Boolean).join('\n');
@@ -104,13 +112,16 @@ export function systemPrompt(s, { voice = [] } = {}) {
   ].join('\n');
 }
 
+/** Said with a comment left on another seller's post (an advert, a shop's post). */
+export const ON_SELLER = "This comment is under another seller's post: that seller and their audience see the reply, and the seller may delete it. Help the person with what they asked, briefly; never criticise the seller or their product.";
+
 export function userPrompt(item, angle) {
   const place = item.platform === 'facebook' && item.group ? `the Facebook group "${item.group}"` : item.platform === 'reddit' && item.group ? `Reddit (${item.group})` : PLACE[item.platform] || 'an online community';
   const by = item.author ? ` by ${item.author}` : '';
   const head = item.kind === 'comment'
     ? `Comment${by} on ${place}, under a post${item.parentAuthor ? ` by @${item.parentAuthor}` : ''}.\nThe post: """${String(item.parentText || '').slice(0, 600)}"""\nThe comment:`
     : `Post on ${place}${by}:`;
-  const note = PLATFORM_NOTES[item.platform] ? `\nPlatform note: ${PLATFORM_NOTES[item.platform]}` : '';
+  const note = (PLATFORM_NOTES[item.platform] ? `\nPlatform note: ${PLATFORM_NOTES[item.platform]}` : '') + (item.onSeller ? `\nNote: ${ON_SELLER}` : '');
   return `${head}\n"""\n${item.text.slice(0, 3000)}\n"""\n\nWrite one reply.${note}\nApproach: ${String(angle).replace(/^[^:]{1,40}:\s*/, '')}`; // without the angle's name: small models copy it in as a label
 }
 

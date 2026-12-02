@@ -80,7 +80,7 @@ test('results page: every post with a link, scraped text escaped', () => {
   assert.match(html, /0 answers/);
   assert.ok(!html.includes('<img src=x'), 'scraped HTML is escaped');
   assert.ok(!html.includes('href="javascript:'), 'only http(s) links');
-  assert.match(html, /Quora: 1 of 25 posts/);
+  assert.match(html, /<li><b>Quora:<\/b> 1 of 25 posts/, 'one bullet per platform');
 });
 
 const POST = { url: 'https://www.reddit.com/r/dogs/comments/abc/', text: 'Dog groomer recommendations in Leeds?', comments: 4, author: 'op' };
@@ -167,7 +167,7 @@ test('report: the agent lists the last run, drops off-topic ids, and the pages a
     assert.match(r.stderr, /Unknown id/);
     r = await run('collect-browser.js', ['report', '--drop', 'p2,c2', '--no-open'], { cwd: ws.dir });
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /Now 1 posts and 1 leads/);
+    assert.match(r.stdout, /Now 1 post and 1 lead\./);
     const saved = JSON.parse(fs.readFileSync(path.join(ws.lf, 'last-run.json'), 'utf8'));
     assert.equal(saved.reviewed, true);
     assert.ok(fs.existsSync(path.join(ws.lf, 'leads.html')) && fs.existsSync(path.join(ws.lf, 'results.html')));

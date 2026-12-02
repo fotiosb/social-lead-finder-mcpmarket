@@ -13,6 +13,8 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { postOf, SELLER_NOTE, PROMO_NOTE, TIKTOK_NOTE } from './review.js';
+import { needsCare, CARE_NOTE } from './rank.js';
 
 const LABELS = { facebook: 'Facebook', quora: 'Quora', reddit: 'Reddit', linkedin: 'LinkedIn', x: 'X', tiktok: 'TikTok', instagram: 'Instagram' };
 const readJson = (f, fb) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fb; } };
@@ -32,17 +34,19 @@ export const ONE_LINE = new Set(['tiktok', 'instagram']);
 
 export const deskFile = () => path.resolve('leadfinder', 'reply-desk.json');
 export const draftsNeededFile = () => path.resolve('leadfinder', 'drafts-needed.json');
+/** Where the AI agent saves the drafts while the reply desk waits for them. */
+export const draftsFile = () => path.resolve('leadfinder', 'drafts.json');
 
 /** Every post and lead of the run by id, with what a reply needs: where it goes and what it answers. */
 export function deskItems(run) {
   const out = new Map();
-  for (const p of run.posts || []) out.set(p.id, { id: p.id, kind: 'post', platform: p.platform, text: p.text || '', author: p.author || null, group: p.group || null, url: p.url, replyUrl: p.url });
+  for (const p of run.posts || []) out.set(p.id, { id: p.id, kind: 'post', platform: p.platform, text: p.text || '', author: p.author || null, group: p.group || null, url: p.url, replyUrl: p.url, ...(p.anyDate ? { anyDate: true } : {}), ...(p.platform === 'reddit' && !p.bodyRead ? { titleOnly: true } : {}), ...(p.care || needsCare(p.text) ? { care: true } : {}) });
   for (const l of run.leads || []) {
-    const post = (run.posts || []).find((p) => p.id === l.postId) || {};
+    const post = postOf(run, l.postId) || {};
     // an X reply and a Quora answer have their own page; other comments are answered on the post
     const own = (l.platform === 'x' || l.platform === 'quora') && /^https?:\/\//.test(l.url || '') ? l.url : null;
     out.set(l.id, { id: l.id, kind: 'comment', platform: l.platform, text: l.text || '', author: l.author || null, url: post.url, replyUrl: own || post.url,
-      postId: l.postId, parentText: post.text || '', parentAuthor: post.author || null, group: post.group || null });
+      postId: l.postId, parentText: post.text || '', parentAuthor: post.author || null, group: post.group || null, ...(l.onSeller ? { onSeller: true } : {}), ...(l.care || needsCare(l.text) ? { care: true } : {}) });
   }
   return out;
 }
@@ -51,12 +55,12 @@ export function deskItems(run) {
 // noHost: the AI agent is the local Llama itself (--agent llama): there is no other agent to write replies
 export function loadDesk(run, { ai = 'agent', noHost = false } = {}) {
   const d = readJson(deskFile(), null);
-  if (d && d.runAt === run.at) return { ...d, ...(noHost ? { ai: 'llama' } : {}), noHost, agentWaiting: false, llama: { status: 'unknown' }, pull: null };
-  return { runAt: run.at, selected: [], mode: null, ai: noHost ? 'llama' : ai, noHost, items: {}, current: null, agentWaiting: false, llama: { status: 'unknown' }, pull: null };
+  if (d && d.runAt === run.at) return { ...d, ...(noHost ? { ai: 'llama' } : {}), noHost, agentWaiting: false, agentLate: false, llama: { status: 'unknown' }, pull: null };
+  return { runAt: run.at, selected: [], mode: null, ai: noHost ? 'llama' : ai, noHost, items: {}, current: null, agentWaiting: false, agentLate: false, llama: { status: 'unknown' }, pull: null };
 }
 export function saveDesk(desk) {
   fs.mkdirSync(path.dirname(deskFile()), { recursive: true });
-  const { llama, pull, agentWaiting, ...keep } = desk;
+  const { llama, pull, agentWaiting, agentLate, ...keep } = desk;
   fs.writeFileSync(deskFile(), JSON.stringify(keep, null, 2) + '\n');
 }
 export const deskItem = (desk, id) => (desk.items[id] ||= { text: '', drafts: [], status: 'todo', flags: [] });
@@ -219,6 +223,55 @@ export async function findReplyBox({ kind, platform, snippet, replyStart }) {
   return list.length ? take(pick(list), where()) : { ok: false };
 }
 
+/**
+ * In the platform's page, just before typing: the box that has the focus now. Reddit's "Join the
+ * conversation" is only a stand-in that turns into the real editor once clicked, so the text typed
+ * into the box found first went nowhere (live test 14: an empty Reddit comment box). It waits a
+ * little for the page to settle, then puts the caret at the end of the focused box, or focuses the
+ * reply box that is there now.
+ */
+export async function focusReplyBox() {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const EDIT = '[contenteditable="true"], [contenteditable="plaintext-only"], textarea';
+  const deep = (sel, root = document) => {
+    const out = [...root.querySelectorAll(sel)];
+    for (const el of root.querySelectorAll('*')) if (el.shadowRoot) out.push(...deep(sel, el.shadowRoot));
+    return out;
+  };
+  const shown = (e) => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e); return r.width > 4 && r.height > 4 && cs.visibility !== 'hidden' && cs.display !== 'none'; };
+  const active = () => { let a = document.activeElement; while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement; return a; };
+  const label = (e) => [e.getAttribute('aria-label'), e.getAttribute('placeholder'), e.getAttribute('aria-placeholder'), e.getAttribute('data-placeholder'), e.getAttribute('name')].filter(Boolean).join(' ');
+  const atEnd = (e) => {
+    e.focus();
+    if (e.tagName === 'TEXTAREA') { e.setSelectionRange(e.value.length, e.value.length); return; }
+    const sel = getSelection(); const r = document.createRange(); r.selectNodeContents(e); r.collapse(false); sel.removeAllRanges(); sel.addRange(r);
+  };
+  for (let k = 0; k < 12; k++) {
+    await sleep(250);
+    const a = active();
+    if (a && a.matches && a.matches(EDIT) && shown(a) && !a.readOnly) { if (k >= 2) { atEnd(a); return { ok: true, how: 'focused' }; } continue; }
+  }
+  const list = deep(EDIT).filter((e) => shown(e) && !e.readOnly && !/search/i.test(label(e)));
+  const box = list.find((e) => /comment|reply|answer|conversation|write/i.test(label(e))) || list[0];
+  if (!box) return { ok: false };
+  box.scrollIntoView({ block: 'center' }); atEnd(box);
+  return { ok: true, how: 'found' };
+}
+
+/** In the platform's page: whether a box (its shadow parts included) now holds the start of the reply. */
+export function replyBoxHas(start) {
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const want = norm(start).slice(0, 24);
+  if (!want) return true;
+  const EDIT = '[contenteditable="true"], [contenteditable="plaintext-only"], textarea';
+  const deep = (root = document) => {
+    const out = [...root.querySelectorAll(EDIT)];
+    for (const el of root.querySelectorAll('*')) if (el.shadowRoot) out.push(...deep(el.shadowRoot));
+    return out;
+  };
+  return deep().some((e) => norm(e.tagName === 'TEXTAREA' ? e.value : e.innerText || e.textContent).includes(want));
+}
+
 // ------------------------------------------------------------------- the page ----
 // Page code: no template literals or ${} in here (this is a String.raw).
 const PAGE = String.raw`<!doctype html>
@@ -231,6 +284,7 @@ const PAGE = String.raw`<!doctype html>
 a{color:var(--accent)}.wrap{max-width:980px;margin:0 auto;padding:16px 16px 140px}
 nav{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px}nav a{padding:6px 12px;border-radius:99px;text-decoration:none;color:var(--ink);background:var(--chip);font-size:14px}nav a.on{background:var(--accent);color:var(--accent-ink)}
 h1{font-size:22px;margin:0 0 4px}.sub{color:var(--muted);font-size:13px;margin:0 0 10px}
+.lines{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 14px;margin:10px 0;font-size:14px}.lines p{margin:2px 0}.lines .rt{margin-top:8px}.lines ul.rl{margin:2px 0 6px;padding-left:20px;list-style:disc}.lines ul.rl ul{list-style:circle;padding-left:18px;color:var(--muted);font-size:13px}
 button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}button:disabled{opacity:.5;cursor:default}
 button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
 .sec{margin:18px 0 6px;display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap}.sec h2{font-size:17px;margin:0}
@@ -267,6 +321,10 @@ var Q = new URLSearchParams(location.search), T = Q.get('t'), VIEW = Q.get('view
 var LABELS = {facebook:'Facebook',quora:'Quora',reddit:'Reddit',linkedin:'LinkedIn',x:'X',tiktok:'TikTok',instagram:'Instagram'};
 var ACTION = __ACTION__;
 var S = null, built = false, lost = 0, cur = null, dirty = false, msg = '', editTimer = null;
+function day(v){if(v===null||v===undefined||v==='')return '';var s=String(v).trim();if(/^\d{9,13}$/.test(s)){var n=Number(s);return new Date(n<1e12?n*1000:n).toISOString().slice(0,10)}var t=Date.parse(s);return isNaN(t)?s.slice(0,30):new Date(t).toISOString().slice(0,10)}
+function plural(n,one,many){return n+' '+(n===1?one:(many||one+'s'))}
+function report(){var g=S.run.report||[];return g.map(function(r){return (r.title?'<p class="rt"><b>'+esc(r.title)+'</b></p>':'')+'<ul class="rl">'+r.items.map(function(it){return '<li>'+(it.head?'<b>'+esc(it.head)+':</b> ':'')+esc(it.text)+(it.notes.length?'<ul>'+it.notes.map(function(n){return '<li>'+esc(n)+'</li>'}).join('')+'</ul>':'')+'</li>'}).join('')+'</ul>'}).join('')}
+var CARE_NOTE = ${JSON.stringify(CARE_NOTE)}, SELLER_NOTE = ${JSON.stringify(SELLER_NOTE)}, PROMO_NOTE = ${JSON.stringify(PROMO_NOTE)}, TIKTOK_NOTE = ${JSON.stringify(TIKTOK_NOTE)};
 var app = document.getElementById('app'), bar = document.getElementById('bar');
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function link(u){return /^https?:\/\/[^\s"'<>]+$/i.test(u||'')?u:null}
@@ -279,32 +337,33 @@ function badge(id){var s=st(id);if(!s||s==='todo')return '';var w={ready:'draft 
 function nav(){var n=S.desk.selected.length;return '<nav>'+[['results','Search results ('+S.run.posts.length+')'],['leads','Leads in comments ('+S.run.leads.length+')'],['reply','Reply desk'+(n?' ('+n+')':'')]].map(function(v){return '<a href="?t='+T+'&view='+v[0]+'" class="'+(v[0]===VIEW?'on':'')+'">'+esc(v[1])+'</a>'}).join('')+'</nav>'}
 function groups(list){var g={};list.forEach(function(x){(g[x.platform]=g[x.platform]||[]).push(x)});return g}
 function itemHtml(x,kind){var u=link(x.url);
-  var meta=kind==='post'?[typeof x.comments==='number'?x.comments+(x.platform==='quora'?' answer':' repl')+(x.platform==='quora'?(x.comments===1?'':'s'):(x.comments===1?'y':'ies')):'',x.group||'',x.author?'by '+x.author:'',x.postedAt?String(x.postedAt).slice(0,10):'',x.foundVia?'“'+x.foundVia+'”':'',x.asks?'asks for something: a lead':'',x.local?'names '+((S.run.area||{}).place||'your area'):''].filter(Boolean).join(' · ')
-    :[x.author||'someone',typeof x.score==='number'?'score '+x.score:'',x.postedAt?String(x.postedAt).slice(0,10):'',x.local?'names '+((S.run.area||{}).place||'your area'):''].filter(Boolean).join(' · ');
+  var meta=kind==='post'?[typeof x.comments==='number'?x.comments+(x.platform==='quora'?' answer':' repl')+(x.platform==='quora'?(x.comments===1?'':'s'):(x.comments===1?'y':'ies')):'',x.group||'',x.author?'by '+x.author:'',x.postedAt?day(x.postedAt):x.anyDate?'date not known: found without the date filter, check it is recent':'',x.foundVia?'“'+x.foundVia+'”':'',x.care?'take care: mentions self-harm':'',x.asks?'asks for something: a lead':'',x.local?'names '+((S.run.area||{}).place||'your area'):''].filter(Boolean).join(' · ')
+    :[x.author||'someone',typeof x.score==='number'?'score '+x.score:'',x.postedAt?day(x.postedAt):'',x.care?'take care: mentions self-harm':'',x.onSeller?'on another seller’s post':'',x.local?'names '+((S.run.area||{}).place||'your area'):''].filter(Boolean).join(' · ');
   return '<label class="item" data-row="'+esc(x.id)+'"><input type="checkbox" data-id="'+esc(x.id)+'"><div class="body">'
     +(kind==='post'?(u?'<a class="txt" href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(clip(x.text,400))+'</a>':'<span class="txt">'+esc(clip(x.text,400))+'</span>'):'<span class="txt">'+esc(clip(x.text,800))+'</span>')
     +'<div class="meta">'+esc(meta)+'<span data-badge="'+esc(x.id)+'"></span>'+((x.reasons||[]).length?' · '+esc(x.reasons.join(', ')):'')+'</div></div></label>'}
 function who(cap){return S.run.checkedBy==='llama'?'Llama':(cap?'Your':'your')+' AI agent'}
-function buildResults(){var dp=((S.run.droppedItems||{}).posts||[]).filter(function(x){return x.why!=='area'}).length,g=groups(S.run.posts),h=nav()+'<h1>Search results</h1><p class="sub">'+(S.run.review==='agent'?'What the search found, before '+(S.run.checkedBy==='llama'?'Llama&#39;s':'your AI agent&#39;s')+' check: ':'What the search found: ')+esc((S.run.lines||[]).join(' · '))+'</p>'+(dp?'<p class="sub">'+S.run.posts.length+' posts shown. '+who(1)+' dropped '+dp+' that were not real leads for what you promote (off-topic, too far away, or ads and posts by other sellers).</p>':'')+(S.run.goalText?'<p class="sub goal">'+esc(S.run.goalText)+(S.run.goalShort?' <button data-a="search-again">Search again</button> <span class="note">another round, with a new '+S.run.goalShort+'-hour limit from now</span>':'')+'</p>':'')+'<p class="sub">Tick the posts you want to answer, then choose below how the replies get written. You check and post every reply yourself.</p>';
+function buildResults(){var dp=((S.run.droppedItems||{}).posts||[]).filter(function(x){return x.why!=='area'}).length,g=groups(S.run.posts),h=nav()+'<h1>Search results</h1>'+((S.run.groupsFound||[]).length?'<div class="lines"><p><b>'+esc(S.run.groupsHead||('New Facebook groups found this time ('+S.run.groupsFound.length+')'))+':</b></p><ul class="rl">'+S.run.groupsFound.map(function(g){var u=link(g.url);return '<li>'+(u?'<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(g.name||u)+'</a>':esc(g.name||''))+(g.meta?' <span class="note">'+esc(g.meta)+'</span>':'')+(g.label?' <span class="note">· '+esc(g.label)+'</span>':'')+'</li>'}).join('')+'</ul><p class="note">'+esc(S.run.groupsNote||'')+'</p></div>':'')+((S.run.report||[]).length?'<div class="lines"><p><b>'+(S.run.review==='agent'?'What the search found, before '+(S.run.checkedBy==='llama'?'Llama&#39;s':'your AI agent&#39;s')+' check:':'What the search found:')+'</b></p>'+report()+'</div>':'')+(dp?'<p class="sub">'+plural(S.run.posts.length,'post')+' shown. '+who(1)+' dropped '+dp+' that '+(dp===1?'was not a real lead':'were not real leads')+' for what you promote (off-topic, too far away, or ads and posts by other sellers).</p>':'')+(S.run.goalText?'<p class="sub goal">'+esc(S.run.goalText)+(S.run.goalShort?' <button data-a="search-again">Search again</button> <span class="note">another round, with a new '+S.run.goalShort+'-hour limit from now</span>':'')+'</p>':'')+'<p class="sub">Tick the posts you want to answer, then choose below how the replies get written. You check and post every reply yourself.</p>';
   Object.keys(g).forEach(function(p){h+='<div class="sec"><h2>'+esc(LABELS[p]||p)+' <span class="note">'+g[p].length+' post'+(g[p].length===1?'':'s')+'</span></h2><label class="all"><input type="checkbox" data-all="'+esc(g[p].map(function(x){return x.id}).join(','))+'"> Select all on '+esc(LABELS[p]||p)+'</label></div>'+g[p].map(function(x){return itemHtml(x,'post')}).join('')});
   if(!S.run.posts.length)h+='<p class="empty">No posts left in this search.</p>';
   var di=(S.run.droppedItems||{}).posts||[];
-  if(di.length){var dg=groups(di);var na=di.filter(function(x){return x.why==='area'}).length;h+='<details class="dropped"><summary>Left out: '+di.length+' post'+(di.length===1?'':'s')+' ('+Object.keys(dg).map(function(p){return esc(LABELS[p]||p)+' '+dg[p].length}).join(', ')+')</summary><p class="sub">'+(di.length-na?(di.length-na)+' dropped by '+who()+' as not real leads for what you promote: off-topic, too far away, or ads and posts by other sellers. ':'')+(na?na+' not naming '+esc((S.run.area||{}).place||'your area')+'. ':'')+'Restore brings one back.</p>'
-    +Object.keys(dg).map(function(p){return '<h2>'+esc(LABELS[p]||p)+' <span class="note">'+dg[p].length+' dropped</span></h2>'+dg[p].map(dropHtml).join('')}).join('')+'</details>'}
+  if(di.length){var dg=groups(di);var na=di.filter(function(x){return x.why==='area'}).length;var ns=di.filter(function(x){return x.why==='seller'}).length,nr=di.length-na-ns;h+='<details class="dropped"><summary>Left out: '+di.length+' post'+(di.length===1?'':'s')+' ('+Object.keys(dg).map(function(p){return esc(LABELS[p]||p)+' '+dg[p].length}).join(', ')+')'+(ns?': '+ns+' other seller'+(ns===1?'&#39;s post':'s&#39; posts')+(nr?', '+nr+' not real leads':''):'')+'</summary><p class="sub">'+(ns?ns+' other seller'+(ns===1?'&#39;s post':'s&#39; posts')+' (adverts): the people asking in '+(ns===1?'its':'their')+' comments are kept as leads. ':'')+(nr?nr+' dropped by '+who()+' as not real leads for what you promote: off-topic or too far away. ':'')+(na?na+' not naming '+esc((S.run.area||{}).place||'your area')+'. ':'')+'Restore brings one back.</p>'
+    +[['seller','Other sellers&#39; posts'],['other','Not real leads']].map(function(k){var part=di.filter(function(x){return k[0]==='seller'?x.why==='seller':x.why!=='seller'});if(!part.length)return '';var pg=groups(part);return (ns&&nr?'<h2>'+k[1]+' <span class="note">'+part.length+'</span></h2>':'')+Object.keys(pg).map(function(p){return '<h3>'+esc(LABELS[p]||p)+' <span class="note">'+pg[p].length+' dropped</span></h3>'+pg[p].map(dropHtml).join('')}).join('')}).join('')+'</details>'}
   app.innerHTML=h}
 function dropHtml(x){var t=esc(String(x.text||'(no text)').replace(/\s+/g,' ').slice(0,220));
-  return '<div class="drop"><button data-restore="'+esc(x.id)+'" title="Bring it back">Restore</button> '+(/^https?:\/\//.test(x.url||'')?'<a href="'+esc(x.url)+'" target="_blank" rel="noopener noreferrer">'+t+'</a>':t)
+  return '<div class="drop"><button data-restore="'+esc(x.id)+'" title="Bring it back">Restore</button> '+(x.platform?'<span class="chip">'+esc(LABELS[x.platform]||x.platform)+'</span> ':'')+(/^https?:\/\//.test(x.url||'')?'<a href="'+esc(x.url)+'" target="_blank" rel="noopener noreferrer">'+t+'</a>':t)
     +' <span class="note">'+(x.why==='area'?'does not name '+esc((S.run.area||{}).place||'your area'):'dropped by '+who())+'</span></div>'}
 function buildLeads(){var byPost={};S.run.leads.forEach(function(l){(byPost[l.postId]=byPost[l.postId]||[]).push(l)});
-  var posts=S.run.posts.filter(function(p){return byPost[p.id]}),g=groups(posts);
+  var sellers=((S.run.droppedItems||{}).posts||[]).filter(function(p){return p.why==='seller'});
+  var posts=S.run.posts.concat(sellers).filter(function(p){return byPost[p.id]}),g=groups(posts);
   var dl=((S.run.dropped||{}).leads||[]).length,cf=S.run.commentsFound;
-  var h=nav()+'<h1>Leads in comments</h1><p class="sub">'+S.run.leads.length+' potential lead'+(S.run.leads.length===1?'':'s')+' in the comments of '+posts.length+' post'+(posts.length===1?'':'s')+'. Comments were read on '+(S.run.commentsRead||0)+' posts'+(typeof cf==='number'?' ('+cf+' comments in all)':'')+'.'+(dl?' '+dl+' dropped (listed at the bottom).':'')+(function(){var a=S.run.posts.filter(function(p){return p.asks}).length;return a?' Also counted as leads: <b>'+a+' post'+(a===1?'':'s')+' asking for something</b> themselves, on the Search results page (marked “asks for something”).':''})()+(S.run.goalText?'</p><p class="sub goal">'+esc(S.run.goalText):'')+'</p><p class="sub">A comment counts as a lead when the person asks for something: a price, a recommendation, where to get it. Tick the ones you want to answer; each post folds open and shut.</p>';
+  var h=nav()+'<h1>Leads in comments</h1><p class="sub">'+S.run.leads.length+' potential lead'+(S.run.leads.length===1?'':'s')+' in the comments of '+posts.length+' post'+(posts.length===1?'':'s')+'. Comments were read on '+plural(S.run.commentsRead||0,'post')+(typeof cf==='number'?' ('+plural(cf,'comment')+' in all)':'')+'.'+(dl?' '+dl+' dropped (listed at the bottom).':'')+(function(){var a=S.run.posts.filter(function(p){return p.asks}).length;return a?' Also counted as leads: <b>'+a+' post'+(a===1?'':'s')+' asking for something</b> themselves, on the Search results page (marked “asks for something”).':''})()+(S.run.goalText?'</p><p class="sub goal">'+esc(S.run.goalText):'')+'</p><p class="sub">A comment counts as a lead when the person asks for something: a price, a recommendation, where to get it. Tick the ones you want to answer; each post folds open and shut.</p>';
   if(posts.length)h+='<div class="row"><button data-fold="1">Open all</button><button data-fold="0">Close all</button></div>';
   Object.keys(g).forEach(function(p){var ids=[];g[p].forEach(function(x){byPost[x.id].forEach(function(l){ids.push(l.id)})});
     h+='<div class="sec"><h2>'+esc(LABELS[p]||p)+' <span class="note">'+ids.length+' lead'+(ids.length===1?'':'s')+'</span></h2><label class="all"><input type="checkbox" data-all="'+esc(ids.join(','))+'"> Select all on '+esc(LABELS[p]||p)+'</label></div>';
     g[p].forEach(function(x){var ls=byPost[x.id],u=link(x.url);
-      h+='<details class="post"><summary><input type="checkbox" title="Select all leads under this post" data-all="'+esc(ls.map(function(l){return l.id}).join(','))+'"><span><span class="chip">'+ls.length+' lead'+(ls.length===1?'':'s')+'</span>'+esc(clip(x.text,180))+'</span></summary><div class="in">'
-        +(u?'<p class="note"><a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">Open the post</a></p>':'')+ls.map(function(l){return itemHtml(l,'comment')}).join('')+'</div></details>'})});
+      h+='<details class="post"><summary><input type="checkbox" title="Select all leads under this post" data-all="'+esc(ls.map(function(l){return l.id}).join(','))+'"><span><span class="chip">'+ls.length+' lead'+(ls.length===1?'':'s')+'</span>'+(x.why==='seller'?'<span class="chip">on another seller’s post</span>':'')+esc(clip(x.text,180))+'</span></summary><div class="in">'
+        +(x.why==='seller'?'<p class="note">'+esc(SELLER_NOTE)+'</p>':'')+(u?'<p class="note"><a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">Open the post</a></p>':'')+ls.map(function(l){return itemHtml(l,'comment')}).join('')+'</div></details>'})});
   if(!posts.length)h+='<p class="empty">No potential leads in the comments this time.</p>';
   var dli=((S.run.droppedItems||{}).leads||[]);
   if(dli.length)h+='<details class="dropped"><summary>Dropped: '+dli.length+' lead'+(dli.length===1?'':'s')+'</summary><p class="sub">Restore brings one back when its post is still in the results.</p>'+dli.map(dropHtml).join('')+'</details>';
@@ -329,14 +388,15 @@ function renderBar(){if(VIEW==='reply'){bar.hidden=true;return}
     +'<button class="primary" data-start="ai"'+(n&&(ai==='agent'||(S.desk.llama||{}).status==='ready')?'':' disabled')+'>Fill in the replies with AI</button></div></div>';
   bar.querySelectorAll('input[name=ai]').forEach(function(r){r.onchange=function(){act({type:'ai',ai:r.value})}})}
 function current(){var s=S.desk.selected;if(cur&&s.indexOf(cur)>=0)return cur;cur=S.desk.current&&s.indexOf(S.desk.current)>=0?S.desk.current:s[0]||null;return cur}
+function noticeHtml(){var h='';if(S.desk.agentWaiting)h+='<div class="warn">'+(S.desk.agentLate?'Your AI agent has not sent the replies yet. If it stopped, ask it in its chat to fill in the replies on the reply desk; meanwhile you can write them yourself here. They still fill in by themselves if they come.':'Your AI agent is writing the replies. This page fills in by itself when they are ready; the Search results and Leads in comments pages keep working meanwhile.')+'</div>';if(S.desk.drafting)h+='<div class="msg">'+esc(S.desk.drafting)+'</div>';return h}
 function renderReply(){var s=S.desk.selected,items=S.items;
   if(!s.length){app.innerHTML=nav()+'<h1>Reply desk</h1><p class="empty">Nothing selected yet. Tick posts in <a href="?t='+T+'&view=results">Search results</a> or comments in <a href="?t='+T+'&view=leads">Leads in comments</a>, then choose how to write the replies.</p>';return}
   var id=current(),x=items[id]||{},d=S.desk.items[id]||{text:'',drafts:[],status:'todo'};
   var done=s.filter(function(i){return st(i)==='posted'}).length;
   var h=nav()+'<h1>Reply desk</h1><p class="sub">'+done+' of '+s.length+' posted. '+(S.desk.mode==='llama'?'Llama fills in each reply as it goes. ':S.desk.mode==='agent'?'Drafts by your AI agent. ':'')+'Check and edit each reply, then press the button: the reply goes into the platform’s own reply box in another tab, and you post it there with the platform’s own button.</p>';
-  h+='<div class="row"><button data-a="finish">I’m done: close the reply desk</button><span class="note">Tick more in the other two tabs any time; they join this list.</span></div>';
-  if(S.desk.agentWaiting)h+='<div class="warn">Your AI agent is writing the replies. This page fills in by itself when they are ready.</div>';
-  if(S.desk.drafting)h+='<div class="msg">'+esc(S.desk.drafting)+'</div>';
+  h+='<div class="warn promo"><b>Answer, don’t advertise.</b> '+esc(PROMO_NOTE)+'</div>';
+  h+='<div class="row"><button data-a="finish">I’m done: close the reply desk</button><span class="note">Tick more on the Search results or Leads in comments page (the links at the top) any time; they join this list.</span></div>';
+  h+='<div id="notice">'+noticeHtml()+'</div>';
   h+='<div class="desk"><div class="list" id="list">'+s.map(function(i){var y=items[i]||{},q=S.desk.items[i]||{},k=q.status||'todo';var dk=k==='todo'&&q.drafts&&q.drafts.length?'ready':k;
     return '<button data-open="'+esc(i)+'" class="'+(i===id?'on':'')+'"><span class="meta"><span class="dot '+esc(dk)+'"></span>'+esc(LABELS[y.platform]||y.platform)+' · '+(y.kind==='comment'?'comment':'post')+(q.drafting?' · drafting…':'')+'</span><span class="t">'+esc(clip(y.text,80))+'</span></button>'}).join('')+'</div>';
   h+='<div class="card" id="editor"></div></div>';
@@ -345,8 +405,11 @@ function renderEditor(force){var id=current(),x=S.items[id]||{},d=S.desk.items[i
   var ta=document.getElementById('reply');
   if(!force&&ta&&ed.dataset.id===id){ if(!dirty&&document.activeElement!==ta&&d.text&&ta.value!==d.text){ta.value=d.text;count()} renderDraftButtons(d); return }
   ed.dataset.id=id;dirty=false;var u=link(x.url),lbl=(ACTION[x.platform]||{})[x.kind]||'Reply';
-  var h='<div class="meta"><span class="chip">'+esc(LABELS[x.platform]||x.platform)+'</span>'+(x.kind==='comment'?'Comment by '+esc(x.author||'someone')+' on a post':'Post'+(x.author?' by '+esc(x.author):''))+(x.group?' · '+esc(x.group):'')+(u?' · <a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">open it</a>':'')+'</div>';
+  var h='<div class="meta"><span class="chip">'+esc(LABELS[x.platform]||x.platform)+'</span> '+(x.kind==='comment'?'Comment by '+esc(x.author||'someone')+' on a post':'Post'+(x.author?' by '+esc(x.author):''))+(x.group?' · '+esc(x.group):'')+(u?' · <a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">open it</a>':'')+'</div>';
   if(x.kind==='comment')h+='<div class="orig parent">'+esc(clip(x.parentText,400))+'</div>';
+  if(x.care)h+='<div class="warn">'+esc(CARE_NOTE)+' No draft is written for it automatically.</div>';
+  if(x.onSeller)h+='<div class="warn">'+esc(SELLER_NOTE)+'</div>';
+  if(x.platform==='tiktok'){var lt=lastOn('tiktok',id),ago=lt?Math.floor((Date.now()-lt)/60000):null;h+='<div class="note">'+esc(TIKTOK_NOTE)+(ago!==null&&ago<15?' <b>Your last TikTok reply went out '+(ago<1?'less than a minute':plural(ago,'minute'))+' ago.</b>':'')+'</div>'}
   h+='<div class="orig txt">'+esc(clip(x.text,2000))+'</div>';
   h+='<div class="row drafts" id="drafts"></div><textarea id="reply" placeholder="Write your reply…">'+esc(d.text||'')+'</textarea>';
   h+='<div class="row"><span class="note" id="count"></span><span class="flags" id="flags"></span></div>';
@@ -362,6 +425,7 @@ function renderEditor(force){var id=current(),x=S.items[id]||{},d=S.desk.items[i
   document.getElementById('posted').onclick=function(){flush(id,t).then(function(){return act({type:'mark',id:id,status:'posted'})}).then(next)};
   document.getElementById('skip').onclick=function(){act({type:'mark',id:id,status:'skipped'}).then(next)};
   var rd=document.getElementById('redraft');if(rd)rd.onclick=function(){act({type:'redraft',id:id})}}
+function lastOn(p,not){var t=0;S.desk.selected.forEach(function(i){var y=S.items[i]||{},q=S.desk.items[i]||{};if(i===not||y.platform!==p)return;var w=Date.parse(q.postedAt||q.sentAt||'')||0;if(w>t)t=w});return t}
 function flush(id,t){clearTimeout(editTimer);return api('action',{type:'edit',id:id,text:t.value})}
 function next(){var s=S.desk.selected,i=s.indexOf(cur);for(var k=1;k<=s.length;k++){var j=s[(i+k)%s.length];if(['posted','skipped'].indexOf(st(j))<0){open(j);return}}renderReply()}
 function open(id){var t=document.getElementById('reply');var p=t&&cur?flush(cur,t):Promise.resolve();p.then(function(){cur=id;msg='';api('action',{type:'open',id:id});return poll(true)}).then(function(){renderReply()})}
@@ -382,6 +446,7 @@ function wire(){
 function render(){if(VIEW==='reply'){if(!built){built=true;renderReply()}else{renderList();renderEditor(false)}}
   else{if(!built){built=true;VIEW==='leads'?buildLeads():buildResults()}syncChecks()}renderBar()}
 function renderList(){var l=document.getElementById('list');if(!l||l.dataset.sig!==S.desk.selected.join()){renderReply();return}
+  var nb=document.getElementById('notice'),nh=noticeHtml();if(nb&&nb.innerHTML!==nh)nb.innerHTML=nh;
   S.desk.selected.forEach(function(i){var q=S.desk.items[i]||{},k=q.status||'todo',dk=k==='todo'&&q.drafts&&q.drafts.length?'ready':k,b=l.querySelector('[data-open="'+i+'"] .dot');if(b)b.className='dot '+dk})}
 function poll(once){return api('state').then(function(s){lost=0;var first=!S;S=s;if(first)document.title={results:'Search Results',leads:'Leads in Comments',reply:'Reply Desk'}[VIEW]||'Reply Desk';
     if(first&&(S.desk.llama||{}).status==='unknown')api('action',{type:'llama-check'});render();if(S.closed){app.insertAdjacentHTML('afterbegin','<div class="warn">The reply desk is closed. You can close this window.</div>');bar.hidden=true;return}if(!once)setTimeout(poll,1500)})

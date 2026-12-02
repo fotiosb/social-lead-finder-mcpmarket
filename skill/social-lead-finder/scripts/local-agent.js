@@ -86,8 +86,10 @@ export async function llamaReview(s, { context, posts = [], leads = [], postsByI
     ...posts.map((p) => ({ id: p.id, where: `${p.platform} post`, text: p.text, url: p.url, isPost: true, had: !!p.asks })),
     ...leads.map((l) => ({ id: l.id, where: `${l.platform} comment`, text: l.text, url: l.url, post: postsById[l.postId]?.text })),
   ];
-  const drop = []; const asking = []; const notAsking = []; let unclear = 0;
-  if (!items.length) return { drop, asking, notAsking, unclear };
+  const drop = []; const sellers = []; const asking = []; const notAsking = []; let unclear = 0;
+  if (!items.length) return { drop, sellers, asking, notAsking, unclear };
+  // a seller's post whose comments hold leads: the post goes, the leads stay
+  const withLeads = new Set(leads.map((l) => l.postId));
   const size = plain ? BATCH : COACHED_BATCH;
   const brief = plain ? null : await fieldBrief(s, context, { ask, dir, cache: briefCache });
   const mem = plain ? null : memory || loadMemory(dir);
@@ -112,14 +114,14 @@ export async function llamaReview(s, { context, posts = [], leads = [], postsByI
       const r = got.get(it.id);
       if (details) details[it.id] = { lead: r?.lead ?? null, who: r?.who || '', about: r?.about || '' };
       if (!r || r.lead === null) { unclear++; continue; } // no clear answer: kept, the user judges it on the pages
-      if (r.lead === false) { drop.push(it.id); continue; }
+      if (r.lead === false) { (it.isPost && r.who === 'seller' && withLeads.has(it.id) ? sellers : drop).push(it.id); continue; }
       const q = !plain && isQuestion(it.text);
       if (it.isPost && (r.asks === true || q) && !it.had) asking.push(it.id);
       if (it.isPost && r.asks === false && !q && it.had) notAsking.push(it.id);
     }
     log?.(`  Llama checked ${Math.min(i + size, items.length)} of ${items.length}`);
   }
-  return { drop, asking, notAsking, unclear };
+  return { drop, sellers, asking, notAsking, unclear };
 }
 
 // ------------------------------------------------------------ the keywords ----

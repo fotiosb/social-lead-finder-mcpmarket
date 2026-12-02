@@ -86,7 +86,10 @@ cause. Ask these in plain words. The answers drive everything else. (The search 
 is saved back to `config.json`, so read `leadfinder/config.json` again after a search.)
 
 1. **What they promote:** a sentence or two: what it is, who it is for, and where, if location
-   matters. A name (business, brand or product) if they have one.
+   matters. A name (business, brand or product) if they have one. **No area unless the user
+   gives one:** the search, the ranking and the replies stay area-agnostic unless the user types
+   an area for this search on the form (or `--area`); an area saved in an older setup is not used
+   once the form has been used.
 2. **Products or services:** which ones should these conversations lead to?
 3. **Leads:** who is a good lead? For example "people whose PC Wi-Fi is weak or keeps
    dropping" or "gamers who need a Bluetooth adapter for their PC".
@@ -174,12 +177,32 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      themselves** (the tool never sees passwords). The form notices each login by itself;
    - logins they make in that window stay saved there, so each platform needs logging in only
      once (Chrome doesn't let tools use their everyday profile, so those logins don't carry over);
-   - then the window is minimized and it browses slowly, like a person (the form shows the
+   - then the window is minimized (except while Facebook is searched and while Reddit's comments
+     are read: Facebook shows posts, and Reddit a post's own page, only in a window on screen, so
+     the window stays open then and the user leaves it behind their other windows; it is
+     minimized again afterwards) and it browses slowly, like a person (the form shows the
      estimated time), and it only reads: it never posts or messages. Each platform is searched,
      keyword after keyword, until it has the number of posts wanted, or until no new post has
-     turned up for the chosen minutes; then the next platform starts. Posts that are not about
+     turned up for the chosen minutes (and, with a lead goal, at least 6 searches in a row found
+     nothing new; 12 on Facebook; a search whose results were all found before does not count);
+     then the next platform starts. With "look further back by itself", a platform whose results
+     are nearly all older than the window looks back 60, then 120 days, not further, and not while
+     it still finds a new post a search. Posts that are not about
      the keywords, and TikTok or Instagram posts without a caption, are dropped as they are found
-     and are not counted;
+     and are not counted (with the AI agent's check, a post about a problem with what is promoted,
+     "bluetooth not working", is kept for the check even without a keyword). How-to, tip and news
+     posts (a group admin's "Bluetooth not working? Try these 6 fixes!") are marked "how-to or news
+     post" and never count as asking. **Platform order** (on the form, saved for next time): *most results
+     first* (default: the platforms that gave the most leads and posts in the last search go
+     first, and each round of a lead goal starts with the one that gave the most so far) or *my
+     order* (the user's own, with up and down buttons). Quora is searched over the last year at
+     least, whatever the date window: its search finds almost nothing in a month, and its
+     questions stay open for years. When Quora's dated search shows no results at all, the same
+     words are searched once more without the date range (most relevant first), and questions
+     whose answers are all older than the window (or that name a year long past) are left out.
+     With *most results first*, later rounds of a lead goal go by results per minute, and a
+     platform that has not had its turn yet goes first. Near a lead goal's time limit (12
+     minutes before) searching stops so the comments of what was found get read;
    - then (unless they untick it on the form) it opens each post found that has replies and reads
      its comments (on Quora, its answers): people asking there are leads too;
    - at the end two pages open in new tabs of that same window, **Search results** and **Leads in
@@ -187,7 +210,9 @@ form** in the Social Lead Finder window, so the user decides each time what runs
 3. Run the `collect-browser.js search --review-first ...` command from the sweep plan, as printed (its
    `--platforms` are only pre-ticked in the form). It waits for the user, so run it in the
    background if you can. The user can restore the window at any time to watch progress on the
-   form, or press Stop.
+   form, or press Stop: the search stops at once, its tabs close and the form opens again for a new
+   search (`STOPPED by the user`): nothing for you to do until they press Start. With a time limit
+   each platform gets an equal share of the time left, so one platform cannot take the whole round.
 4. Handle how it ends:
    - **exit 0:** done (or the user cancelled; the output says which). It prints one line per
      platform, such as `Quora: 25 of 25 posts (reached 25); 9 off-topic dropped`, or
@@ -208,6 +233,19 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      Bluetooth adapter shop, or a seller's own advert:
      `node scripts/collect-browser.js report --drop p3,p8,c2` (a dropped post takes its leads with
      it; plain `report` when everything is fine). When unsure, keep it.
+     **Another seller's post (an advert, a shop's post) with leads in its comments:** use
+     `--sellers p5` instead of `--drop p5` (both can go on the same command). The post is dropped,
+     but the people asking under it stay leads, marked *on another seller's post*; the pages and
+     the reply desk tell the user that the seller and their audience see the reply and the seller
+     may delete it. `--drop p5` would take those leads with it. TikTok and Instagram results are
+     mostly sellers' and affiliates' videos whose captions ask the viewer a question ("No Wi-Fi on
+     your PC? Just add this!"): these are never marked *asks*; use `--sellers` for them. A post
+     marked `comments not read yet` (the time ran out, or a round reads only the busiest 15 per
+     platform) keeps its place: the next round reads those comments first, even after `--sellers`.
+     A Quora answer is a lead only when its writer asks something or has the same need (not
+     advice, not a seller's answer); the same answer pasted under two questions counts once.
+     `TAKE CARE` marks a post or comment that mentions self-harm (often only slang): never answer
+     it with a sales reply; the desk writes no draft for it, and the user answers as a person.
      **A comment is a real lead when its writer shows interest in the subject:** they ask for
      something, praise the post or the product ("love these", "great tips"), comment positively,
      say they want or need it, or talk about the subject in general (an answer about choosing
@@ -229,17 +267,32 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      asking: `--not-asking p21` (or `--asking p9` for one that asks without the usual words),
      on the same `report` command as your drops.
      **With a lead goal there is no number of posts per platform.** Each platform is searched,
-     keyword after keyword (on Facebook each keyword in every chosen group, the groups taking
-     turns), until the user's "minutes without a new post" pass; then the next platform, round
+     keyword after keyword (on Facebook keywords and groups are mixed from the start: the first
+     keyword in the first group, then the first keyword in the second group and the second
+     keyword in the first, and so on; before the keywords, each group's newest posts are read once,
+     which covers every keyword in one visit), until the user's "minutes without a new post" for
+     that platform pass (one number per platform on the form; Facebook 20 unless the user changes
+     it, the others 10); then the next platform, round
      after round, until N leads are kept or the user's hour limit passes. The hour limit counts
      from when they pressed Start, includes your checks, and cuts a round short when it is reached.
      If fewer than N leads are left after your drops, `report --drop ...` does not open the pages
      yet: it searches the next round, which takes as long as a search, so run it in the
      background. Each round does first the searches not done yet, then, deeper, those whose last
-     run found posts and had more. The date window gets wider (60, 120, 240 days, then a year)
-     after one full pass of the user's keywords and one more round with your new ones (or at once
-     when everything has been searched); the searches then run again for the older posts, the
-     keywords never searched coming first. Every post already found, kept or dropped, is skipped.
+     run found posts and had more. A search moves on early when scrolling further can't help (no
+     results at all, or three rounds of scrolling with nothing new on-topic; a group's feed once
+     it reaches posts older than the window): browsing is never made faster than the chosen speed.
+     **The date window** (a year at most on every platform) follows the user's choice on the form:
+     *ask me first* (the default): you judge whether older posts would bring more leads, and add
+     `--suggest-days N --days-why "one short sentence"` to your `report` command; the plan also
+     suggests it after a full pass of the keywords or a round with nothing new but older posts. The
+     form then asks the user during the next round (**Look further back in time?**), and the
+     window grows only when they say yes (when nothing is left to search, the round waits up to 10
+     minutes for the answer). *By itself*: it grows (60, 120, 240 days, then a year) after one full
+     pass of the user's keywords and one more round with your new ones, at once when everything has
+     been searched, or after a round with nothing new but older posts; `--suggest-days N` then
+     widens it from the next round. The output's **DATE WINDOW** line says which, and what the last
+     round left out as too old. The searches then run again for the older posts, the keywords never
+     searched coming first. Every post already found, kept or dropped, is skipped.
      **After every round** (also the first, and also a round that found nothing) the output ends
      with **KEYWORDS SO FAR** (the new posts each keyword found on each platform),
      **KEYWORDS NEEDED** and **REVIEW NEEDED**. Then, **straight away and without asking the
@@ -253,7 +306,11 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      off-topic posts. A keyword is never used twice. The user's own keywords stay first unless
      they found nothing. Then the next round starts by itself. This repeats until N leads are kept,
      the hour limit passes, nothing is left to search back to a year (more keywords help then), or
-     40 rounds have run. When the goal stops short, the Search results page shows **Search
+     40 rounds have run. Before your check the count is only of *possible* leads: when a round
+     reaches the goal with them, you get **REVIEW NEEDED** first, and if fewer are kept after your
+     drops and time is left, your `report` command starts the next round. Quora and searches
+     inside Facebook groups find far more with short keywords (1 to 3 words) than long phrases.
+     When the goal stops short, the Search results page shows **Search
      again**: it gives the goal a new hour window from then and starts again from the user's own
      date window; when your `report` command then ends with **REVIEW NEEDED**, carry on as
      before. Each time it prints where the goal stands, for example `Lead goal: 3 of 10 leads
@@ -287,33 +344,52 @@ keywords (1 to 4 words, the words those people type: questions, problems, needs,
 everyday names, nearby subjects where they gather; no hashtags, no brands they do not sell). The
 form shows them at once; the user picks. So while the search runs in the background, watch its
 output for this line as well as for LOGIN NEEDED and the end (with a Monitor, include
-`KEYWORD IDEAS NEEDED` in the filter). You may also write the file before the search with ideas
+`KEYWORD IDEAS NEEDED`, `GROUP SEARCHES NEEDED` and `DRAFTS NEEDED` in the filter). You may also write the file before the search with ideas
 from step 2 (no request id needed then): the form shows them from the start.
 
 **Facebook groups.** Facebook's search across all posts rarely finds people asking: it mostly
 returns ads and posts from far away. Searching inside groups works far better, and **public groups
 can be searched without joining**. On the form:
-- **Find public groups about this** looks in two places at once: Facebook's own group search
-  (for phrases about the subject, and the user's town), in a tab that closes again, and **you**:
-  the search prints `GROUP IDEAS NEEDED: ...` with a request id and writes
-  `leadfinder/group-ideas-needed.json`. Answer within two minutes, without asking the user: use
-  your web search (for example `site:facebook.com/groups <subject>`, lists of the best Facebook
-  groups for the subject) to find **public** Facebook groups where people who could become
-  leads gather, the biggest and busiest first, and write `leadfinder/group-ideas.json` as
-  `{"requestId": "<the id>", "groups": [{"url": "https://www.facebook.com/groups/...", "name": "...", "why": "..."}]}`
-  (up to 15 groups, links to the groups themselves). The tool opens each group's page to check
-  that it is public and how many members it has. The form lists up to 5 public groups at a time
-  that the user is not in yet, about the subject, the busiest and biggest first (name, members,
-  posts a day, an open link, and whether you found it on the web); groups selling cracks or free
-  downloads are left out. The user ticks the ones to search inside; **Find 5 more groups**
-  lists the next ones. With a Monitor, include `GROUP IDEAS NEEDED` in the filter. If you have no
-  web search, write `{"requestId": "<the id>", "groups": []}` at once (or start the search with
-  `--no-agent-web`) so the form doesn't wait the two minutes.
+- **When the search starts, find N new public groups about this** (a number box, 5 unless the
+  user changes it, 0 to 20, saved for next time): right after Start the search prints
+  `GROUP SEARCHES NEEDED: ...` with a request id and writes `leadfinder/group-searches-needed.json`.
+  Answer within two minutes, without asking the user: name the kinds of communities where people
+  who could become leads gather and ask questions (their hobby, their problem, their trade, what
+  they use it for: for USB Wi-Fi adapters "pc help", "computer help", "pc building", "gaming pc",
+  "laptop problems"), not the product's name alone (that finds groups selling it, or headphone
+  groups for "bluetooth"), and write `leadfinder/group-searches.json` as
+  `{"requestId": "<the id>", "searches": ["...", "..."]}` (6 to 10, 1 to 3 words each). With the
+  window minimized, the tool types them (then the keywords' phrases) into Facebook's own group
+  search (web search engines hardly list Facebook groups) and searches the groups it finds too:
+  public ones whose name matches a search or keyword phrase (its words close together; "home
+  network" is not "Home Care & Home Wellness Network"), that the user does not search yet, groups
+  where members ask (help, support, problems, a users' community) and the busiest and biggest
+  first, searched before the older groups (each group's newest posts after all the keyword
+  searches); buy-and-sell, shop, supplier and factory groups (full of other sellers), groups
+  where admins publish tips, tricks or news, work-from-home, "opportunity", diaspora and care
+  groups, and groups selling cracks or free downloads are left out. The output, the end page, the Search results page and the reply desk list them
+  with links and how many of each one's searches were done so far (the rest come in later rounds
+  or the next search). With "Join the most relevant ones for me" ticked on the form (the default,
+  up to 3 a search, 5 at most), the most relevant new groups whose names are clearly about the
+  subject (they name what is promoted, or they are help groups matching a whole community search)
+  are joined one at a time, minutes apart at random (the result is awaited up to 15 seconds and
+  read again after a reload; "may not have worked" when the page still shows Join); a group whose Join opens questions, rules or a form is not joined (the dialog
+  is closed unanswered), stays in the list (it is public, so it is still searched), is named at
+  the end of the search and listed on the next form, where the user keeps it searched or takes it
+  out after joining it themselves. With Llama as the AI, Llama names the
+  searches. When a group's page opens, its name is read: a buy-and-sell group is left at once.
+  On the next form, saved groups for buying and selling (by name or address) and groups that gave
+  no post in 8 searches are taken out of the list (Undo brings them back). Saved keywords and
+  products in a seller's words ("selling ...", "best selling ...") are shown as the thing itself.
 - **Groups I belong to** reads the list of groups the user belongs to (facebook.com/groups/joins;
   it only reads).
-The tool never presses Join. To post replies in a group the user joins it themselves on Facebook
-(some groups ask questions first or need an admin's approval). When you suggest groups in the
-chat, say the same. With `--no-form`, pass `--groups <links>`.
+- The groups searched stay in the form's list for next time. When the user changes what they
+  promote to something else, the form takes the old groups (and the old keywords) out, with Undo;
+  so does the next form, for groups and keywords saved for an earlier subject.
+The tool presses Join only on the few new groups above, when the user allowed it on the form; it
+never answers a group's questions and never joins any other group. To post replies in a group the
+user must be a member (some groups need an admin's approval first). When you pass on the groups found,
+or suggest groups in the chat, say the same. With `--no-form`, pass `--groups <links>`.
 
 **Fallbacks, when the form can't be used** (the user prefers to choose in the chat, or the window
 can't show a page), add `--no-form`:
@@ -400,7 +476,7 @@ scores each question on:
 - few or no replies
 - views
 - recency
-- mentions of the business location
+- mentions of the search's area (only when the user gave one)
 - TikTok's own purchase-intent flag
 
 What you dropped after the search (`report --drop`) stays dropped here. Word matching can't
@@ -431,12 +507,22 @@ comments. At the bottom the user chooses how the replies get written:
     links to the free download (ollama.com/download); if the model is missing it offers a
     **Download** button (about 4.9 GB, once, through Ollama). Llama then fills in each reply in
     the background. Nothing leaves the computer.
-  - **My own AI agent (you):** the desk saves a brief to `leadfinder/drafts-needed.json`, the
-    page says you are writing, and `report` ends with **exit 6, DRAFTS NEEDED** and prints the
-    brief. Write the drafts as it says (same rules as below), save them as
-    `[{"id": "p1", "drafts": ["...", "..."]}]` and run, in the background,
-    `node scripts/collect-browser.js report --drafts <file>`. The desk opens again on the
-    drafts. Then tell the user they are ready in the window.
+  - **My own AI agent (you):** the desk saves a brief to `leadfinder/drafts-needed.json` and
+    prints **DRAFTS NEEDED** with it and a request id; the desk **stays open** (its pages keep
+    working) and says you are writing. Write the drafts as it says (same rules as below) and save
+    them to `leadfinder/drafts.json` as `{"requestId": "<the id>", "drafts": [{"id": "p1", "drafts": ["...", "..."]}]}`:
+    the desk fills them in by itself within seconds. Do not run `report --drafts` while the desk
+    is open (it is for a desk that was closed: `report --drafts <file>` opens it on the drafts).
+    Then tell the user they are ready in the window.
+
+Wherever replies are written, the desk and the form say: **answer, don't advertise.** Never
+promote directly in a reply: answer the question and share useful information and insight;
+people who are interested contact the user through the contact details on their profile (so
+the profile should show them). Direct promotion usually gets posts taken down and accounts
+blocked. Say the same when the user asks you for replies in the chat. TikTok also limits how
+often a comment can be posted (more so on new accounts) and holds back replies that look alike:
+if it won't post one, the user waits a while (often 10 minutes or more) and keeps each reply
+different; the desk says so and shows when the last TikTok reply went out.
 
 The reply desk lists the selected items on the left; on the right, the post or comment, the
 drafts to pick from, an editable reply, and one button named after the platform (**Comment on

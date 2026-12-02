@@ -49,7 +49,8 @@ test('"near me" only for a local business: software that runs locally is not one
 
 // --------------------------------------------------------------- the round plan
 const G = (id) => `https://www.facebook.com/groups/${id}/`;
-const jobs = (kws) => cb.jobsFor(['facebook', 'quora'], kws, {}, { groups: `${G('a')},${G('b')}` });
+// (the groups' newest-posts jobs are tested in live10.test.mjs; these tests are about the keyword plan)
+const jobs = (kws) => cb.jobsFor(['facebook', 'quora'], kws, {}, { groups: `${G('a')},${G('b')}` }).filter((j) => !j.feed);
 const done = (plan, js, days, fresh = 0, why = 'end') => cb.planAfter(plan, js.map((j) => ({ key: `${j.p}|${j.group || ''}|${j.kw}`, p: j.p, kw: j.kw, group: j.group, fresh, why })), days);
 
 test('round plan: the date window gets wider after one pass of the user\'s keywords and one more round with the AI agent\'s', () => {
@@ -93,9 +94,10 @@ test('round plan: everything searched widens at once; a search whose last run fo
 });
 
 test('keyword report: after the window widens, what each keyword found before is still shown', () => {
-  const all = cb.jobsFor(['quora'], ['antivirus', 'EDR'], {}, {});
+  const all = cb.jobsFor(['tiktok', 'quora'], ['antivirus', 'EDR'], {}, {});
   const plan = { ...done({ days: 30, jobs: {} }, all, 30, 2), days: 60 };
-  assert.deepEqual(cb.keywordReport(plan, ['antivirus'], ['quora']), ['  "antivirus": Quora 2 (in 30 days; not yet in 60)']);
+  // Quora always searches a year, so a wider window changes nothing there
+  assert.deepEqual(cb.keywordReport(plan, ['antivirus'], ['tiktok', 'quora']), ['  "antivirus": TikTok 2 (in 30 days; not yet in 60), Quora 2']);
 });
 
 test('Search again: the goal starts over from the user\'s date window, every keyword as the first pass', () => {
@@ -133,7 +135,7 @@ test('Llama check: who wrote it and what about; a customer about a nearby kind i
   const dir = tmpDir();
   try {
     const r = await la.llamaReview({ llm: { model: 'm' } }, { context: CONTEXT, posts, leads, postsById: { p1: posts[0] } }, { ask, log: null, dir });
-    assert.deepEqual(r, { drop: ['p2', 'p3', 'p4', 'p5'], asking: ['p1'], notAsking: ['p6'], unclear: 1 });
+    assert.deepEqual(r, { drop: ['p2', 'p3', 'p4', 'p5'], sellers: [], asking: ['p1'], notAsking: ['p6'], unclear: 1 });
     const review = asked.filter((a) => /^Items:/m.test(a));
     assert.equal(review.length, 3, 'two batches (five, then two); the second asked again once for its unclear ones');
     assert.equal(asked.length, 4, 'the brief, then the check questions only: no second look');
@@ -291,6 +293,6 @@ test('Llama check: a server that went away during the check is started again bef
   try {
     const r = await la.llamaReview({ llm: { model: 'm' } }, { context: CONTEXT, posts: [{ id: 'p1', platform: 'quora', text: 'Which antivirus?' }] }, { ask, log: null, dir, ready: async () => { readied++; return { ok: true }; } });
     assert.equal(readied, 1);
-    assert.deepEqual(r, { drop: [], asking: ['p1'], notAsking: [], unclear: 0 });
+    assert.deepEqual(r, { drop: [], sellers: [], asking: ['p1'], notAsking: [], unclear: 0 });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

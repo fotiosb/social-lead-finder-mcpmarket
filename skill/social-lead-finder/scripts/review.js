@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { normaliseUrl, offTopicKey, collectRecords, normaliseRecord, onTopic, topicTerms, postAsks } from './rank.js';
+import { normaliseUrl, offTopicKey, collectRecords, normaliseRecord, onTopic, topicTerms, postAsks, needsCare, looksLikeHowTo } from './rank.js';
 
 const isMain = () => !!process.argv[1] && path.resolve(fileURLToPath(import.meta.url)).toLowerCase() === path.resolve(process.argv[1]).toLowerCase();
 const DIR = path.resolve('leadfinder');
@@ -137,10 +137,49 @@ const httpUrl = (u) => (typeof u === 'string' && /^https?:\/\/[^\s"'<>]+$/i.test
  * with a link that opens the post. `found` is {platform: [items]}; `meta` {generated, lines, title}.
  * Static HTML; every scraped value is escaped and only http(s) links become links.
  */
+/**
+ * A date as YYYY-MM-DD: an ISO date, or epoch seconds or milliseconds (TikTok gives "1793720520"),
+ * as a number or a string; '' when there is none. Other text ("3 days ago") is shown as it is.
+ */
+export function dateOf(s) {
+  if (s === null || s === undefined || s === '') return '';
+  const str = String(s).trim();
+  if (/^\d{9,13}$/.test(str)) { const n = Number(str); return new Date(n < 1e12 ? n * 1000 : n).toISOString().slice(0, 10); }
+  const t = Date.parse(str);
+  return Number.isNaN(t) ? str.slice(0, 30) : new Date(t).toISOString().slice(0, 10);
+}
+
+/**
+ * The search's own report lines, grouped: [{title, items: [{head, text, notes}]}], one group per
+ * round ("Round 2: Facebook: ..." goes under "Round 2"), each line split into its platform, what
+ * it found and the notes after it ("5 off-topic left out").
+ */
+export function reportGroups(lines = []) {
+  const groups = [];
+  for (const raw of lines || []) {
+    const m = String(raw).match(/^Round (\d+):\s*(.*)$/s);
+    const title = m ? `Round ${m[1]}` : 'Round 1';
+    const line = m ? m[2] : String(raw);
+    let g = groups.find((x) => x.title === title);
+    if (!g) { g = { title, items: [] }; groups.push(g); }
+    const h = line.match(/^([^:]{1,40}):\s*(.*)$/s);
+    const [first, ...notes] = (h ? h[2] : line).split(/;\s+/);
+    // "TikTok: comments read on ..." reads as its own bullet: "TikTok comments: read on ..."
+    const cm = h && first.match(/^comments (read .*)$/s);
+    g.items.push({ head: h ? (cm ? `${h[1]} comments` : h[1]) : '', text: cm ? cm[1] : first, notes });
+  }
+  if (groups.length === 1 && groups[0].title === 'Round 1') groups[0].title = '';
+  return groups;
+}
+/** The grouped report as HTML lists (bullets per platform, notes as sub-bullets). */
+export function reportHtml(lines = []) {
+  return reportGroups(lines).map((g) => `${g.title ? `<p class="rt"><b>${escHtml(g.title)}</b></p>` : ''}<ul class="rl">${g.items.map((it) => `<li>${it.head ? `<b>${escHtml(it.head)}:</b> ` : ''}${escHtml(it.text)}${it.notes.length ? `<ul>${it.notes.map((n) => `<li>${escHtml(n)}</li>`).join('')}</ul>` : ''}</li>`).join('')}</ul>`).join('');
+}
+
 export function resultsHtml(found, meta = {}) {
   const groups = Object.entries(found).filter(([, items]) => items?.length);
   const total = groups.reduce((n, [, items]) => n + items.length, 0);
-  const when = (s) => { if (!s) return ''; const t = Date.parse(typeof s === 'number' ? new Date(s < 1e12 ? s * 1000 : s).toISOString() : s); return Number.isNaN(t) ? String(s).slice(0, 30) : new Date(t).toISOString().slice(0, 10); };
+  const when = dateOf;
   const card = (p, it) => {
     const url = httpUrl(it.url);
     const text = String(it.text || '').replace(/\s+/g, ' ').trim() || '(no text)';
@@ -160,7 +199,7 @@ export function resultsHtml(found, meta = {}) {
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 .wrap{max-width:860px;margin:0 auto;padding:20px 16px 60px}h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:26px 0 8px}
 .sub{color:var(--muted);font-size:13px;margin:0 0 4px}.lines{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:14px 0}
-.lines p{margin:2px 0;font-size:14px}.bar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.lines p{margin:2px 0;font-size:14px}.muted{color:var(--muted)}.lines ul.rl{margin:2px 0 8px;padding-left:20px;list-style:disc;font-size:14px}.lines ul.rl ul{list-style:circle;padding-left:18px;color:var(--muted);font-size:13px}.lines .rt{margin-top:8px}.bar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:5px 9px}input{flex:1;min-width:180px}
 ul{list-style:none;margin:0;padding:0}.item{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:0 0 8px}
 .item a{color:var(--accent);text-decoration:none;font-weight:500}.item a:hover{text-decoration:underline}
@@ -171,11 +210,12 @@ ul{list-style:none;margin:0;padding:0}.item{background:var(--card);border:1px so
 <h1>${escHtml(meta.title || 'Search results')}</h1>
 <p class="sub">${escHtml(String(meta.generated || new Date().toISOString()).replace('T', ' ').slice(0, 16))} UTC · ${total} post${total === 1 ? '' : 's'} found, off-topic ones already dropped. Click a post to open it in a new tab. Nothing is posted automatically.</p>
 <p class="sub">These are the raw finds, before ranking. Your AI agent ranks them next and drafts replies for the best ones.</p>
-${meta.lines?.length ? `<div class="lines"><p><b>What the search found${meta.review === 'agent' ? `, before ${meta.checkedBy === 'llama' ? "Llama's" : "your AI agent's"} check` : ''}:</b></p>${meta.lines.map((l) => `<p>${escHtml(l)}</p>`).join('')}${meta.dropped ? `<p><b>Shown here:</b> ${meta.shown} post${meta.shown === 1 ? '' : 's'}; ${meta.checkedBy === 'llama' ? 'Llama' : 'your AI agent'} dropped ${meta.dropped} that were not really about your business.</p>` : ''}</div>` : ''}
+${groupsFoundHtml(meta.groupsFound)}
+${meta.lines?.length ? `<div class="lines"><p><b>What the search found${meta.review === 'agent' ? `, before ${meta.checkedBy === 'llama' ? "Llama's" : "your AI agent's"} check` : ''}:</b></p>${reportHtml(meta.lines)}${meta.dropped ? `<p><b>Shown here:</b> ${meta.shown} post${meta.shown === 1 ? '' : 's'}; ${meta.checkedBy === 'llama' ? 'Llama' : 'your AI agent'} dropped ${meta.dropped} that were not really about your business.</p>` : ''}</div>` : ''}
 ${total ? `<div class="bar"><input id="q" type="search" placeholder="Filter by words…" aria-label="Filter by words"><select id="p" aria-label="Platform"><option value="">All platforms</option>${groups.map(([p]) => `<option value="${escHtml(p)}">${escHtml(LABELS[p] || p)}</option>`).join('')}</select></div>` : ''}
 ${meta.goal ? `<p class="sub"><b>${escHtml(meta.goal)}</b></p>` : ''}
 ${groups.map(([p, items]) => `<section data-p="${escHtml(p)}"><h2>${escHtml(LABELS[p] || p)} · ${items.length}</h2><ul>${items.map((it) => card(p, it)).join('')}</ul></section>`).join('\n')}
-${meta.droppedItems?.length ? `<details class="dropped"><summary>Left out: ${meta.droppedItems.length} post${meta.droppedItems.length === 1 ? '' : 's'} (${Object.entries(meta.droppedItems.reduce((o, it) => ({ ...o, [it.platform]: (o[it.platform] || 0) + 1 }), {})).map(([p, k]) => `${LABELS[p] || p} ${k}`).join(', ')})</summary><p class="sub">Dropped by ${meta.checkedBy === 'llama' ? 'Llama' : 'your AI agent'} as not real leads for what you promote (off-topic, too far away, or ads and posts by other sellers), or not naming your area when you asked for posts from there only. Shown here so you can see what was left out.</p>${Object.entries(meta.droppedItems.reduce((o, it) => ({ ...o, [it.platform]: [...(o[it.platform] || []), it] }), {})).map(([p, items]) => `<h2>${escHtml(LABELS[p] || p)} · ${items.length} dropped</h2><ul>${items.map((it) => card(p, it)).join('')}</ul>`).join('')}</details>` : ''}
+${leftOutHtml(meta.droppedItems || [], meta.checkedBy, card)}
 <p class="empty" id="none"${total ? ' hidden' : ''}>${total ? 'No post matches the filter.' : 'Nothing was found this time.'}</p>
 </div><script>
 const q=document.getElementById('q'),p=document.getElementById('p');
@@ -186,6 +226,21 @@ document.getElementById('none').hidden=n>0}
 if(q){q.addEventListener('input',f);p.addEventListener('change',f)}
 </script></body></html>
 `;
+}
+
+/**
+ * The results page's "Left out" list: other sellers' posts (adverts; the people asking in their
+ * comments stay leads) apart from the posts that were not real leads, each by platform.
+ */
+export function leftOutHtml(items = [], checkedBy = 'agent', card = (p, it) => `<li>${escHtml(it.text || '')}</li>`) {
+  if (!items.length) return '';
+  const byP = (list) => Object.entries(list.reduce((o, it) => ({ ...o, [it.platform]: [...(o[it.platform] || []), it] }), {}));
+  const sellers = items.filter((it) => it.why === 'seller'); const rest = items.filter((it) => it.why !== 'seller');
+  const s = (n) => `${n} other seller${n === 1 ? "'s post" : "s' posts"}`;
+  const head = `Left out: ${items.length} post${items.length === 1 ? '' : 's'} (${byP(items).map(([p, l]) => `${LABELS[p] || p} ${l.length}`).join(', ')})${sellers.length ? `: ${s(sellers.length)}${rest.length ? `, ${rest.length} not real leads` : ''}` : ''}`;
+  const who = checkedBy === 'llama' ? 'Llama' : 'your AI agent';
+  const part = (title, list) => (list.length ? `${sellers.length && rest.length ? `<h2>${escHtml(title)} · ${list.length}</h2>` : ''}${byP(list).map(([p, l]) => `<h3>${escHtml(LABELS[p] || p)} · ${l.length} dropped</h3><ul>${l.map((it) => card(p, it)).join('')}</ul>`).join('')}` : '');
+  return `<details class="dropped"><summary>${escHtml(head)}</summary><p class="sub">${sellers.length ? `${escHtml(s(sellers.length))} (adverts): the people asking in their comments are kept as leads. ` : ''}${rest.length ? `${rest.length} dropped by ${who} as not real leads for what you promote (off-topic or too far away), or not naming your area when you asked for posts from there only. ` : ''}Shown here so you can see what was left out.</p>${part("Other sellers' posts", sellers)}${part('Not real leads', rest)}</details>`;
 }
 
 // ------------------------------------------------------------ a search run ----
@@ -232,24 +287,61 @@ function applyArea(area, posts, leads) {
   return { posts: posts.filter((p) => !out.has(p.id)), leads: leads.filter((l) => !outL.has(l.id)), outPosts, outLeads };
 }
 
-export function makeRun({ found = {}, leads = [], lines = [], commentsRead = 0, commentsFound = 0 } = {}, { review = 'none', title = 'Search results', goal = null, area = null } = {}) {
+/**
+ * A post whose comments were to be read but were not (the time ran out, or the round's share of
+ * comment pages was used up): marked, so the next round reads them, even when the post itself was
+ * dropped as another seller's (its buyers may be in the comments).
+ */
+/** A post or comment with words about self-harm: marked for the reply desk (see needsCare). */
+const careMark = (text) => (needsCare(text) ? { care: true } : {});
+// a how-to, tip or news post (a group admin's "Try these 6 fixes!"): nobody asks in it, so it is no lead itself
+const howToMark = (text, platform) => (looksLikeHowTo(text, platform) ? { howTo: true } : {});
+const unreadMark = (result, it) => (result.withComments && it.comments !== 0 && !(result.commentsDone || []).includes(it.url) ? { commentsUnread: true } : {});
+/** The posts of a run whose comments are still to be read, the dropped sellers' posts included. */
+export const unreadComments = (run) => [...(run?.posts || []), ...(run?.droppedItems?.posts || []).filter((p) => p.why === 'seller')].filter((p) => p.commentsUnread);
+const commentKey = (t) => String(t || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().slice(0, 400);
+
+export function makeRun(result = {}, { review = 'none', title = 'Search results', goal = null, area = null } = {}) {
+  const { found = {}, leads = [], lines = [], commentsRead = 0, commentsFound = 0, groupsFound = [] } = result;
   const posts = []; const idOf = new Map();
   for (const [platform, items] of Object.entries(found)) {
     for (const it of items || []) {
       const id = `p${posts.length + 1}`;
       idOf.set(it.url, id);
-      posts.push({ id, platform, ...pick(it, ['url', 'text', 'comments', 'views', 'postedAt', 'author', 'group', 'foundVia']), ...(postAsks(it.text) ? { asks: true } : {}) });
+      posts.push({ id, platform, ...pick(it, POST_KEYS), ...(postAsks(it.text, platform) ? { asks: true } : {}), ...howToMark(it.text, platform), ...unreadMark(result, it), ...careMark(it.text) });
     }
   }
   const outLeads = leads.map((l, i) => ({ id: `c${i + 1}`, postId: idOf.get(l.post.url) || null, platform: l.platform,
-    ...pick(l.comment, ['url', 'text', 'author', 'postedAt', 'comments', 'score', 'reasons']) })).filter((l) => l.postId);
+    ...pick(l.comment, LEAD_KEYS), ...careMark(l.comment?.text) })).filter((l) => l.postId);
   const a = applyArea(area, posts, outLeads);
   return { at: new Date().toISOString(), title, review, reviewed: review !== 'agent', lines, commentsRead, commentsFound, posts: a.posts, leads: a.leads,
     dropped: { posts: a.outPosts.map((p) => p.id), leads: a.outLeads.map((l) => l.id) }, droppedItems: { posts: a.outPosts, leads: a.outLeads },
-    ...(area?.place ? { area } : {}), ...(goal?.target ? { goal: { rounds: 1, startedAt: new Date().toISOString(), ...goal } } : {}) };
+    ...(area?.place ? { area } : {}), ...(goal?.target ? { goal: { rounds: 1, startedAt: new Date().toISOString(), ...goal } } : {}),
+    ...(result.searched ? { searched: result.searched } : {}),
+    ...(groupsFound?.length ? { groupsFound: groupsFound.map((g) => ({ ...pick(g, ['url', 'name', 'meta', 'join']), searched: groupSearches(result.jobs, g.url) })) } : {}) };
+}
+/** How many of a group's searches (its feed and its keyword searches) were done, with its page showing. */
+const groupSearches = (jobs = [], url) => (jobs || []).filter((j) => j.group === url && !j.hidden).length;
+/** The new groups' search counts after another round. */
+export const groupsSearched = (groups = [], jobs = []) => groups.map((g) => ({ ...g, searched: (g.searched || 0) + groupSearches(jobs, g.url) }));
+
+/** The new public Facebook groups the search found and searched (with what joining gave), as HTML. */
+export const GROUPS_NOTE = 'Found with Facebook\'s own group search when this search started, and searched in turn with your other groups: each shows how many of its searches were done so far, and the rest come in the next rounds or the next search. A few whose names are clearly about your subject were joined for you, if you chose that on the form (a few minutes apart, a few per search). A group that asks questions before joining is left for you: open it, answer and press Join yourself if you like; it is public, so it is searched anyway. To reply in a group you must be a member. They stay in the groups list of the form for next time; take out the ones you don\'t want there.';
+/** "New Facebook groups found this time (20; 9 searched so far, the rest in the next rounds or the next search)". */
+export function groupsHead(groups = []) {
+  const n = groups.length; const known = groups.some((g) => typeof g.searched === 'number'); const s = groups.filter((g) => g.searched > 0).length;
+  return `New Facebook groups found this time (${n}${known ? `; ${s} searched so far${s < n ? ', the rest in the next rounds or the next search' : ''}` : ''})`;
+}
+/** One group's line: how many of its searches were done. */
+export const JOIN_LABEL = { joined: 'joined for you', requested: 'asked to join for you (an admin approves)', member: 'you are a member', questions: 'asks questions before you can join: join it yourself if you like', 'joined-by-you': 'joined by you', unknown: 'Join was pressed for you, but it may not have worked: check it' };
+export const groupSearchedLabel = (g) => [g?.join && JOIN_LABEL[g.join] ? JOIN_LABEL[g.join] : '', typeof g?.searched !== 'number' ? '' : g.searched ? `searched (${g.searched} search${g.searched === 1 ? '' : 'es'})` : 'not searched yet'].filter(Boolean).join(' · ');
+export function groupsFoundHtml(groups = []) {
+  if (!groups?.length) return '';
+  return `<div class="lines gfound"><p><b>${escHtml(groupsHead(groups))}:</b></p><ul class="rl">${groups.map((g) => { const u = httpUrl(g.url);
+    return `<li>${u ? `<a href="${escHtml(u)}" target="_blank" rel="noopener noreferrer">${escHtml(g.name || u)}</a>` : escHtml(g.name || '')}${g.meta ? ` <span class="muted">${escHtml(g.meta)}</span>` : ''}${groupSearchedLabel(g) ? ` <span class="muted">· ${escHtml(groupSearchedLabel(g))}</span>` : ''}</li>`; }).join('')}</ul><p class="sub">${escHtml(GROUPS_NOTE)}</p></div>`;
 }
 
-const POST_KEYS = ['url', 'text', 'comments', 'views', 'postedAt', 'author', 'group', 'foundVia'];
+const POST_KEYS = ['url', 'text', 'comments', 'views', 'postedAt', 'author', 'group', 'foundVia', 'anyDate', 'bodyRead'];
 const LEAD_KEYS = ['url', 'text', 'author', 'postedAt', 'comments', 'score', 'reasons'];
 const highest = (ids, letter) => Math.max(0, ...ids.filter((id) => String(id).startsWith(letter)).map((id) => Number(String(id).slice(1)) || 0));
 
@@ -262,14 +354,25 @@ export function mergeRound(run, result, round) {
   let m = highest([...run.leads.map((l) => l.id), ...(run.dropped?.leads || [])], 'c');
   const posts = []; const idOf = new Map();
   for (const [platform, items] of Object.entries(result.found || {})) {
-    for (const it of items || []) { const id = `p${++n}`; idOf.set(it.url, id); posts.push({ id, platform, round, ...pick(it, POST_KEYS), ...(postAsks(it.text) ? { asks: true } : {}) }); }
+    for (const it of items || []) { const id = `p${++n}`; idOf.set(it.url, id); posts.push({ id, platform, round, ...pick(it, POST_KEYS), ...(postAsks(it.text, platform) ? { asks: true } : {}), ...howToMark(it.text, platform), ...unreadMark(result, it), ...careMark(it.text) }); }
   }
-  const leads = (result.leads || []).filter((l) => idOf.has(l.post.url))
-    .map((l) => ({ id: `c${++m}`, postId: idOf.get(l.post.url), platform: l.platform, round, ...pick(l.comment, LEAD_KEYS) }));
+  // comments read now on posts of earlier rounds (kept ones, or other sellers' posts dropped before)
+  const older = new Map([...run.posts, ...(run.droppedItems?.posts || []).filter((p) => p.why === 'seller')].map((p) => [p.url, p]));
+  const sellerPost = new Set((run.droppedItems?.posts || []).filter((p) => p.why === 'seller').map((p) => p.id));
+  // the same comment text as a lead already kept (an answer pasted under two questions) is left out
+  const seen = new Set([...run.leads, ...(run.droppedItems?.leads || [])].map((l) => commentKey(l.text)));
+  const leads = (result.leads || []).filter((l) => idOf.has(l.post.url) || older.has(l.post.url))
+    .filter((l) => { const k = commentKey(l.comment?.text); if (!k || seen.has(k)) return false; seen.add(k); return true; })
+    .map((l) => { const postId = idOf.get(l.post.url) || older.get(l.post.url).id;
+      return { id: `c${++m}`, postId, platform: l.platform, round, ...pick(l.comment, LEAD_KEYS), ...(sellerPost.has(postId) ? { onSeller: true } : {}), ...careMark(l.comment?.text) }; });
   const a = applyArea(run.area, posts, leads);
-  const next = { ...run, posts: [...run.posts, ...a.posts], leads: [...run.leads, ...a.leads],
+  const read = new Set(result.commentsDone || []);
+  const clear = (p) => { if (!p.commentsUnread || !read.has(p.url)) return p; const { commentsUnread, ...rest } = p; return rest; };
+  const next = { ...run, posts: [...run.posts.map(clear), ...a.posts], leads: [...run.leads, ...a.leads],
     dropped: { posts: [...(run.dropped?.posts || []), ...a.outPosts.map((p) => p.id)], leads: [...(run.dropped?.leads || []), ...a.outLeads.map((l) => l.id)] },
-    droppedItems: { posts: [...(run.droppedItems?.posts || []), ...a.outPosts], leads: [...(run.droppedItems?.leads || []), ...a.outLeads] },
+    droppedItems: { posts: [...(run.droppedItems?.posts || []).map(clear), ...a.outPosts], leads: [...(run.droppedItems?.leads || []), ...a.outLeads] },
+    ...(run.groupsFound?.length ? { groupsFound: groupsSearched(run.groupsFound, result.jobs) } : {}),
+    searched: [...new Set([...(run.searched || []), ...(result.searched || [])])],
     lines: [...(run.lines || []), ...(result.lines || []).map((l) => `Round ${round}: ${l}`)],
     commentsRead: (run.commentsRead || 0) + (result.commentsRead || 0), commentsFound: (run.commentsFound || 0) + (result.commentsFound || 0),
     goal: { ...run.goal, rounds: round, lastNew: posts.length, emptyRounds: posts.length || leads.length ? 0 : (run.goal?.emptyRounds || 0) + 1 } };
@@ -301,7 +404,7 @@ export function markAsking(run, yes = [], no = []) {
  * target. It stays open until the target is reached, the time limit passes, nothing is left to
  * search back to a year (`exhausted`), GOAL_MAX_ROUNDS rounds were searched, or it is stopped.
  */
-export function goalStatus(run, now = Date.now()) {
+export function goalStatus(run, now = Date.now(), { beforeCheck = false } = {}) {
   const g = run?.goal;
   if (!g?.target) return null;
   const kept = leadCount(run); const round = g.rounds || 1;
@@ -311,9 +414,12 @@ export function goalStatus(run, now = Date.now()) {
       : g.exhausted ? 'exhausted' : round - (g.roundBase || 0) >= GOAL_MAX_ROUNDS ? 'rounds' : null;
   const said = { reached: '', stopped: 'stopped by you', time: `stopped: the ${g.maxHours || 4}-hour limit was reached`,
     exhausted: `stopped: every keyword was searched on every platform, back to ${g.plan?.days || 365} days (more keywords would help)`, rounds: `stopped after ${GOAL_MAX_ROUNDS} rounds` }[why];
-  const checked = run.review === 'agent' ? ' kept after your AI agent\'s check' : '';
+  // before the AI agent's check the count is only of possible leads: "reached" would be premature
+  const before = beforeCheck && run.review === 'agent';
+  const checked = run.review === 'agent' ? (before ? ' before your AI agent\'s check' : ' kept after your AI agent\'s check') : '';
   return { target: g.target, kept, round, open: !why, why,
-    text: `${why === 'reached' ? `Lead goal reached: ${kept} lead${kept === 1 ? '' : 's'}${checked}, goal ${g.target}` : `Lead goal: ${kept} of ${g.target} lead${g.target === 1 ? '' : 's'}${checked}`}`
+    text: `${why === 'reached' && !before ? `Lead goal reached: ${kept} lead${kept === 1 ? '' : 's'}${checked}, goal ${g.target}`
+      : why === 'reached' ? `Lead goal: ${kept} possible lead${kept === 1 ? '' : 's'}${checked}, goal ${g.target}` : `Lead goal: ${kept} of ${g.target} lead${g.target === 1 ? '' : 's'}${checked}`}`
       + ` (${asking} asking post${asking === 1 ? '' : 's'}, ${run.leads.length} in comments), after ${round} round${round === 1 ? '' : 's'}${said ? ` (${said})` : ''}.` };
 }
 
@@ -350,7 +456,7 @@ export function addWebResults(run, { now = Date.now() } = {}) {
       if (days && when && now - when > days * 86400000) continue;
       known.add(it.url);
       added.push({ id: `p${++n}`, platform: it.platform, url: it.url, text: it.text, comments: it.comments, views: it.views, postedAt: it.postedAt,
-        author: it.author, group: it.group, foundVia: 'web search', ...(postAsks(it.text) ? { asks: true } : {}), ...(run.review === 'agent' ? { unchecked: true } : {}) });
+        author: it.author, group: it.group, foundVia: 'web search', ...(postAsks(it.text, it.platform) ? { asks: true } : {}), ...(run.review === 'agent' ? { unchecked: true } : {}) });
     }
   }
   if (!files.length) return { run, added };
@@ -369,22 +475,31 @@ export const loadRun = () => readJson(RUN_FILE(), null);
 /**
  * Drops the posts and leads the agent judged off-topic (ids like p3, c7; a dropped post takes its
  * leads with it), and remembers them in off-topic.json so rank.js never brings them back.
+ * `sellers`: posts by another seller (an advert, a shop's post): the post is dropped but the
+ * people asking in its comments stay leads, marked as on another seller's post.
  */
 /** `remember`: false for the local Llama's drops: left out of this run only, never hidden for good (it can be wrong). */
-export function dropFromRun(run, ids, { remember = true } = {}) {
-  const want = new Set(ids.map((x) => String(x).trim()).filter(Boolean));
+export function dropFromRun(run, ids, { remember = true, sellers = [] } = {}) {
+  const plain = new Set(ids.map((x) => String(x).trim()).filter(Boolean));
+  const sell = new Set(sellers.map((x) => String(x).trim()).filter((x) => x && !plain.has(x)));
+  const want = new Set([...plain, ...sell]);
   const unknown = [...want].filter((id) => !run.posts.some((p) => p.id === id) && !run.leads.some((l) => l.id === id));
   if (unknown.length) throw new Error(`Unknown id(s): ${unknown.join(', ')} (see report --list)`);
+  const notPost = [...sell].filter((id) => !run.posts.some((p) => p.id === id));
+  if (notPost.length) throw new Error(`--sellers takes post ids (p3), not ${notPost.join(', ')}`);
   const postsOut = run.posts.filter((p) => want.has(p.id));
-  const leadsOut = run.leads.filter((l) => want.has(l.id) || postsOut.some((p) => p.id === l.postId));
+  // a seller's post keeps its leads (unless a lead itself is dropped); a post dropped as off-topic takes them along
+  const leadsOut = run.leads.filter((l) => want.has(l.id) || plain.has(l.postId));
+  const onSeller = sell;
   const off = readJson(OFF_TOPIC_FILE(), { posts: [], comments: [] });
   const urlOf = (id) => run.posts.find((p) => p.id === id)?.url;
   off.posts = [...new Set([...(off.posts || []), ...postsOut.map((p) => normaliseUrl(p.url)).filter(Boolean)])];
   off.comments = [...new Set([...(off.comments || []), ...leadsOut.filter((l) => !postsOut.some((p) => p.id === l.postId)).map((l) => offTopicKey(urlOf(l.postId), l.text))])];
   if (remember) writeJson(OFF_TOPIC_FILE(), off);
-  return { ...run, posts: run.posts.filter((p) => !want.has(p.id)), leads: run.leads.filter((l) => !leadsOut.includes(l)),
+  return { ...run, posts: run.posts.filter((p) => !want.has(p.id)),
+    leads: run.leads.filter((l) => !leadsOut.includes(l)).map((l) => (onSeller.has(l.postId) ? { ...l, onSeller: true } : l)),
     dropped: { posts: [...run.dropped.posts, ...postsOut.map((p) => p.id)], leads: [...run.dropped.leads, ...leadsOut.map((l) => l.id)] },
-    droppedItems: { posts: [...(run.droppedItems?.posts || []), ...postsOut.map((p) => ({ ...p, why: 'agent' }))],
+    droppedItems: { posts: [...(run.droppedItems?.posts || []), ...postsOut.map((p) => ({ ...p, why: onSeller.has(p.id) ? 'seller' : 'agent' }))],
       leads: [...(run.droppedItems?.leads || []), ...leadsOut.map((l) => ({ ...l, why: 'agent' }))] } };
 }
 
@@ -400,7 +515,7 @@ export function restoreInRun(run, ids) {
   if (unknown.length) throw new Error(`Not among the dropped: ${unknown.join(', ')}`);
   const back = (x) => { const { why, ...rest } = x; return why === 'area' ? { ...rest, local: true } : rest; };
   const posts = di.posts.filter((p) => want.has(p.id));
-  const postIds = new Set([...run.posts.map((p) => p.id), ...posts.map((p) => p.id)]);
+  const postIds = new Set([...run.posts.map((p) => p.id), ...posts.map((p) => p.id), ...di.posts.filter((p) => p.why === 'seller').map((p) => p.id)]);
   const leads = di.leads.filter((l) => (want.has(l.id) || posts.some((p) => p.id === l.postId)) && postIds.has(l.postId));
   const off = readJson(OFF_TOPIC_FILE(), { posts: [], comments: [] });
   const urls = new Set(posts.map((p) => normaliseUrl(p.url) || p.url));
@@ -410,7 +525,10 @@ export function restoreInRun(run, ids) {
   off.comments = (off.comments || []).filter((k) => !keys.has(k));
   if (fs.existsSync(OFF_TOPIC_FILE())) writeJson(OFF_TOPIC_FILE(), off);
   const gone = new Set([...posts.map((p) => p.id), ...leads.map((l) => l.id)]);
-  return { ...run, posts: [...run.posts, ...posts.map(back)], leads: [...run.leads, ...leads.map(back)],
+  const backOn = new Set(posts.map((p) => p.id));
+  const unmark = (l) => { if (!backOn.has(l.postId) || !l.onSeller) return l; const { onSeller, ...rest } = l; return rest; };
+  const stillSeller = new Set(di.posts.filter((p) => p.why === 'seller' && !backOn.has(p.id)).map((p) => p.id));
+  return { ...run, posts: [...run.posts, ...posts.map(back)], leads: [...run.leads.map(unmark), ...leads.map(back).map((l) => (stillSeller.has(l.postId) ? { ...l, onSeller: true } : l))],
     dropped: { posts: run.dropped.posts.filter((id) => !gone.has(id)), leads: run.dropped.leads.filter((id) => !gone.has(id)) },
     droppedItems: { posts: di.posts.filter((p) => !gone.has(p.id)), leads: di.leads.filter((l) => !gone.has(l.id)) },
     restored: [...gone] };
@@ -423,7 +541,7 @@ export function runListing(run, log = console.log) {
   log(`RESULTS (${run.posts.length} posts; "asks" marks a post asking for something itself, which counts as a lead):`);
   for (const [platform, posts] of Object.entries(byP)) {
     log(`${LABELS[platform] || platform}:`);
-    for (const p of posts) log(`  ${p.id} [${typeof p.comments === 'number' ? `${p.comments} repl${p.comments === 1 ? 'y' : 'ies'}` : '? replies'}${p.foundVia === 'web search' ? ', web search' : ''}${p.asks ? ', asks' : ''}${p.local ? ', names your area' : ''}] ${clip(p.text, 140)} ${httpUrl(p.url) || ''}`.trimEnd());
+    for (const p of posts) log(`  ${p.id} [${typeof p.comments === 'number' ? `${p.comments} repl${p.comments === 1 ? 'y' : 'ies'}` : '? replies'}${p.foundVia === 'web search' ? ', web search' : ''}${p.asks ? ', asks' : ''}${p.howTo ? ', how-to or news post: nobody asks in it' : ''}${p.care ? ', TAKE CARE: mentions self-harm' : ''}${p.commentsUnread ? ', comments not read yet' : ''}${p.anyDate ? ', date not known (found without the date filter: check it is recent)' : ''}${p.local ? ', names your area' : ''}] ${clip(p.text, 140)} ${httpUrl(p.url) || ''}`.trimEnd());
   }
   const outside = (run.droppedItems?.posts || []).filter((p) => p.why === 'area');
   if (outside.length) {
@@ -432,23 +550,33 @@ export function runListing(run, log = console.log) {
   }
   log(`LEADS IN COMMENTS (${run.leads.length}):`);
   for (const l of run.leads) {
-    const p = run.posts.find((x) => x.id === l.postId);
-    log(`  ${l.id} on ${l.postId} [${LABELS[l.platform] || l.platform}, score ${l.score}] ${l.author ? `${l.author}: ` : ''}${clip(l.text, 160)}${p ? `  (post: ${clip(p.text, 60)})` : ''}`);
+    const p = postOf(run, l.postId);
+    log(`  ${l.id} on ${l.postId} [${LABELS[l.platform] || l.platform}, score ${l.score}${l.onSeller ? ", on another seller's post" : ''}${l.care ? ', TAKE CARE: mentions self-harm' : ''}] ${l.author ? `${l.author}: ` : ''}${clip(l.text, 160)}${p ? `  (post: ${clip(p.text, 60)})` : ''}`);
   }
 }
+
+/** A post of the run by id: shown, or dropped as another seller's post (its comment leads stay). */
+export const postOf = (run, id) => (run.posts || []).find((p) => p.id === id) || (run.droppedItems?.posts || []).find((p) => p.id === id && p.why === 'seller') || null;
+/** The note shown with leads on another seller's post. */
+/** Shown wherever replies are written: answer and help, never pitch. */
+export const PROMO_NOTE = "Never promote directly in your replies. Answer the question and share useful information and insight; people who are interested will contact you through the contact details on your profile, so make sure your profile shows them. Direct promotion on these platforms usually gets posts taken down and accounts blocked.";
+/** TikTok limits how often a comment can be posted. */
+export const TIKTOK_NOTE = "TikTok limits how often you can comment, more so on new accounts, and holds back replies that look alike. If it won't post a reply, wait a while (often 10 minutes or more) before the next one, and keep each reply different.";
+export const SELLER_NOTE = "On another seller's post (an advert or a shop's post): people asking there are leads too, but the seller and their audience see your reply and the seller may delete it. A short, helpful answer works best; make sure the platform's rules allow it.";
 
 /** The "Leads in comments" page: one foldable section per post that has potential leads. */
 export function leadsHtml(run) {
   const byPost = new Map();
   for (const l of run.leads) { if (!byPost.has(l.postId)) byPost.set(l.postId, []); byPost.get(l.postId).push(l); }
-  const posts = [...byPost.keys()].map((id) => run.posts.find((p) => p.id === id)).filter(Boolean);
+  const posts = [...byPost.keys()].map((id) => postOf(run, id)).filter(Boolean);
   const plats = [...new Set(posts.map((p) => p.platform))];
   const section = (p) => {
     const ls = byPost.get(p.id);
     const url = httpUrl(p.url);
-    return `<details class="post" data-p="${escHtml(p.platform)}"><summary><span class="plat">${escHtml(LABELS[p.platform] || p.platform)}</span> <b>${ls.length}</b> potential lead${ls.length === 1 ? '' : 's'} · ${escHtml(clip(p.text, 160) || '(post)')}</summary>`
-      + `<div class="in"><p class="open">${url ? `<a href="${escHtml(url)}" target="_blank" rel="noopener noreferrer">Open the post</a> to reply under these comments.` : ''}</p><ul>`
-      + ls.map((l) => `<li><div class="who">${escHtml(l.author || 'someone')}${typeof l.comments === 'number' && l.comments ? ` · ${l.comments} repl${l.comments === 1 ? 'y' : 'ies'}` : ''}${l.postedAt ? ` · ${escHtml(String(l.postedAt).slice(0, 10))}` : ''}</div>`
+    const seller = p.why === 'seller';
+    return `<details class="post" data-p="${escHtml(p.platform)}"><summary><span class="plat">${escHtml(LABELS[p.platform] || p.platform)}</span> <b>${ls.length}</b> potential lead${ls.length === 1 ? '' : 's'}${seller ? " · <i>on another seller's post</i>" : ''} · ${escHtml(clip(p.text, 160) || '(post)')}</summary>`
+      + `<div class="in">${seller ? `<p class="open note">${escHtml(SELLER_NOTE)}</p>` : ''}<p class="open">${url ? `<a href="${escHtml(url)}" target="_blank" rel="noopener noreferrer">Open the post</a> to reply under these comments.` : ''}</p><ul>`
+      + ls.map((l) => `<li><div class="who">${escHtml(l.author || 'someone')}${typeof l.comments === 'number' && l.comments ? ` · ${l.comments} repl${l.comments === 1 ? 'y' : 'ies'}` : ''}${l.postedAt ? ` · ${escHtml(dateOf(l.postedAt))}` : ''}</div>`
         + `<div class="txt">${escHtml(clip(l.text, 1200))}</div><div class="why">${(l.reasons || []).map((r) => `<span>${escHtml(r)}</span>`).join('')}</div></li>`).join('')
       + '</ul></div></details>';
   };
@@ -490,7 +618,7 @@ export function writeReports(run) {
   const results = path.join(DIR, 'results.html');
   const leads = path.join(DIR, 'leads.html');
   fs.writeFileSync(results, resultsHtml(found, { generated: run.at, lines: run.lines, title: run.title, review: run.review, checkedBy: run.checkedBy, dropped: run.dropped?.posts?.length || 0, shown: run.posts.length,
-    droppedItems: run.droppedItems?.posts || [], goal: goalStatus(run)?.text || '' }));
+    droppedItems: run.droppedItems?.posts || [], goal: goalStatus(run)?.text || '', groupsFound: run.groupsFound || [] }));
   fs.writeFileSync(leads, leadsHtml(run));
   return { results, leads };
 }

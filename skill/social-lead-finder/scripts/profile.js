@@ -104,6 +104,32 @@ export const localWords = (text) => {
 };
 
 /**
+ * The thing itself, without the seller's words around it: "selling Wi-Fi USB adapters", "we sell
+ * …", "supplier of …", "… for sale" become "Wi-Fi USB adapters". A keyword with "selling" in it
+ * finds other sellers' posts, not people who want to buy.
+ */
+const SELLER_BEFORE = /^(?:(?:best|top|fast)[- ]?selling\s+|(?:(?:we|i)\s+)?(?:sell(?:ing|s)?|offer(?:ing|s)?|provid(?:e|es|ing)|suppl(?:y|ies|ying)|stock(?:ing|s)?|retail(?:ing)?|distribut(?:e|es|ing)|(?:the\s+)?(?:sale|sales|supplier|suppliers|seller|sellers|retailer|retailers|distributor|distributors|reseller|resellers|manufacturer|manufacturers|maker|makers)\s+of)\s+)/i;
+const SELLER_AFTER = /\s+(?:for sale|on sale|seller|sellers|supplier|suppliers|wholesale|in stock)$/i;
+export const sellerless = (k) => { let t = bare(k).trim(); for (let i = 0; i < 2; i++) t = t.replace(SELLER_BEFORE, '').replace(SELLER_AFTER, '').trim(); return t; };
+/**
+ * Saved keywords or products in a seller's words ("selling Wi-Fi USB adapter", "best selling
+ * Bluetooth USB adapter"): the thing itself instead, once each (a keyword already there is not
+ * added twice). Returns {list, changed: [[from, to]]}; to is '' when it was already in the list.
+ */
+export function sellerlessList(items = []) {
+  const out = []; const changed = []; const key = (s) => bare(s).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  for (const raw of items) {
+    const s = String(raw || '').trim(); if (!s) continue;
+    const t = sellerless(s);
+    const k = key(t || s);
+    if (!t || t === s) { if (!out.some((x) => key(x) === k)) out.push(s); continue; }
+    if (out.some((x) => key(x) === k) || items.some((x) => x !== raw && key(x) === k)) changed.push([s, '']);
+    else { out.push(t); changed.push([s, t]); }
+  }
+  return { list: out, changed };
+}
+
+/**
  * Quick keyword ideas without any AI: the products or services, the user's own short keywords and
  * the subject of the description, then the ways people ask about them ("best …", "… recommendation",
  * "… worth it", "looking for …"); "… <town>" only with an area, "… near me" only when the user's
@@ -113,7 +139,7 @@ export const localWords = (text) => {
 export function quickIdeas({ description = '', leads = '', offerings = [], keywords = [], area = '' } = {}, max = 15) {
   const have = new Set(keywords.map(norm));
   const cores = [];
-  const addCore = (c) => { const k = norm(c); if (k && k.split(' ').length <= 4 && !isAcronym(c) && !cores.some((x) => norm(x) === k)) cores.push(bare(c).toLowerCase()); };
+  const addCore = (raw) => { const c = sellerless(raw); const k = norm(c); if (k && k.split(' ').length <= 4 && !isAcronym(c) && !cores.some((x) => norm(x) === k)) cores.push(bare(c).toLowerCase()); };
   csv(offerings).forEach(addCore);
   // the user's own short keywords next, then the description's phrases that add something new
   // ("comfortable running shoes" adds nothing to the keyword "running shoes")

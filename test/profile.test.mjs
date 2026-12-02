@@ -116,7 +116,7 @@ test('facebook groups: the facts on a card, the searches, and the public groups 
   assert.ok(!urls.includes('4'), 'not about it');
   assert.ok(!urls.includes('5'), 'already a member');
   assert.ok(urls.includes('7'), 'local community group');
-  assert.ok(urls.indexOf('1') < urls.indexOf('6'), 'a busier group with the same words first');
+  assert.ok(!urls.includes('6'), 'buy and sell: full of other sellers');
   assert.equal(gr.rankGroups(cards, { terms: ['running shoes'], exclude: ['https://www.facebook.com/groups/1'] }).some((g) => g.url.endsWith('/1/')), false, 'suggested before');
   assert.ok(gr.rankGroups([...cards, ...cards.map((c) => ({ ...c, url: c.url.replace('/groups/', '/groups/9') }))], { terms: ['running', 'shoes'] }).length <= gr.GROUPS_PER_TURN);
 });
@@ -163,7 +163,7 @@ test('comments: a panel that opened with no comments is told apart from one that
 });
 
 test('lead goal plan: searches not done yet first, then deeper; a wider date window once everything is searched', () => {
-  const jobs = cb.jobsFor(['facebook', 'quora'], ['antivirus', 'EDR'], {}, { groups: 'https://www.facebook.com/groups/a/,https://www.facebook.com/groups/b/' });
+  const jobs = cb.jobsFor(['facebook', 'quora'], ['antivirus', 'EDR'], {}, { groups: 'https://www.facebook.com/groups/a/,https://www.facebook.com/groups/b/' }).filter((j) => !j.feed);
   assert.deepEqual(jobs.filter((j) => j.p === 'facebook').map((j) => `${j.kw}@${j.group.slice(-2, -1)}`), ['antivirus@a', 'antivirus@b', 'EDR@a', 'EDR@b'], 'the groups take turns');
   // round 1 searched three of the six; the "no new post" limit moved on before the rest
   const key = (p, kw, g = '') => `${p}|${g}|${kw}`;
@@ -180,7 +180,7 @@ test('lead goal plan: searches not done yet first, then deeper; a wider date win
   assert.equal(q.pending.length, 0, 'everything searched in 30 days');
   assert.equal(cb.widerDays(30), 60); assert.equal(cb.widerDays(240), 365); assert.equal(cb.widerDays(365), null); assert.equal(cb.widerDays(7), 30);
   q = cb.planQueue(jobs, { ...plan, days: 60 });
-  assert.equal(q.pending.length, 6, 'in the wider window every search is done again (older posts now count)');
+  assert.equal(q.pending.length, 4, 'in the wider window every Facebook search is done again (older posts now count); Quora always searches a year, so not again');
   const rep = cb.keywordReport(plan, ['antivirus', 'EDR', 'new one'], ['facebook', 'quora']);
   assert.deepEqual(rep, ['  "antivirus": Facebook 0 (2 groups), Quora 4', '  "EDR": Facebook 0 (2 groups), Quora 0', '  "new one": Facebook not searched yet, Quora not searched yet']);
 });
@@ -235,16 +235,7 @@ test("facebook groups: one card's name never ends up on another, spam is left ou
   assert.deepEqual(gr.rankGroups([g('small', 'Endpoint protection fans', 'Public · 80 members'), g('tiny', 'Endpoint protection club', 'Public · 12 members')], { terms }).map((x) => x.name), ['Endpoint protection fans'], 'nothing bigger: a small one about the subject is better than none');
 });
 
-test("facebook groups: the AI agent's web finds are read back, and a group page gives its facts", { skip: !exe }, async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'groups-'));
-  try {
-    const f = path.join(dir, 'group-ideas.json');
-    fs.writeFileSync(f, JSON.stringify({ requestId: 'r1', groups: [{ url: 'https://www.facebook.com/groups/cyberpros/?ref=share', name: 'Cyber Pros', why: 'big' }, { url: 'https://example.com/groups/x' }, 'https://m.facebook.com/groups/12345', { url: 'https://www.facebook.com/groups/feed/' }] }));
-    assert.deepEqual(gr.readGroupIdeas(f, { requestId: 'r1' }).map((x) => x.url), ['https://www.facebook.com/groups/cyberpros/', 'https://www.facebook.com/groups/12345/']);
-    assert.equal(gr.readGroupIdeas(f, { requestId: 'other' }), null);
-    const b = gr.groupIdeasBrief({ profile: { description: 'Endpoint protection' }, keywords: ['EDR'], requestId: 'r1' });
-    assert.match(b.instructions, /group-ideas\.json/); assert.match(b.instructions, /"requestId": "r1"/);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+test('facebook groups: a group page gives its facts', { skip: !exe }, async () => {
   const page = '<html><head><meta charset="utf-8"><title>Cyber Pros | Facebook</title></head><body><h1>Cyber Pros</h1><div>Public group · 48K members</div><div role="button">Join group</div></body></html>';
   const info = await inPage('https://www.facebook.com/groups/cyberpros/', page, gr.facebookGroupPage);
   assert.deepEqual(info, { url: 'https://www.facebook.com/groups/cyberpros/', name: 'Cyber Pros', meta: 'Public · 48K members', join: true, member: false });
@@ -263,6 +254,8 @@ test('form: typed keywords become chips at the top, in the order typed, on a com
     const p = await browser.newPage(); const errors = []; p.on('pageerror', (e) => errors.push(e.message));
     await p.goto(f.url); await p.waitForSelector('#extra');
     const chips = () => p.$$eval('#kws .chip', (n) => n.map((x) => x.innerText.trim()));
+    // the box in the middle of the window, not under the fixed footer
+    await p.$eval('#extra', (e) => e.scrollIntoView({ block: 'center' }));
     await p.click('#extra'); await p.keyboard.type('ransomware protection, best antivirus,');
     assert.deepEqual(await chips(), ['ransomware protection', 'best antivirus', 'antivirus', 'EDR'], 'a comma makes a chip, at the top, in the order typed');
     assert.equal(await p.$eval('#extra', (e) => e.value), '');
