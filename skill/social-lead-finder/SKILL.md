@@ -197,7 +197,8 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      price, WhatsApp, "best price", a promotion, a video that sells) "advert or shop post"; neither
      ever counts as asking, nor as a new find: a search stops scrolling, and a platform moves on,
      when only those come, and a Facebook group whose first 6 or more posts are all of them is
-     left for the rest of the search and taken out of the list on the next form. A comment is a
+     left for the rest of the search and taken out of the list on the next form; so is, for this
+     search, a group whose first 3 or more searches found only posts older than the window. A comment is a
      lead only when its writer wants something (asks, has the same need, means to buy one, or
      likes it in a few words): a comment that only talks about the topic is not one. Quora reads
      the answers of questions with no known date first: their dates tell an old question. **Platform order** (on the form, saved for next time): *most results
@@ -208,6 +209,8 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      questions stay open for years. When Quora's dated search shows no results at all, the same
      words are searched once more without the date range (most relevant first), and questions
      whose answers are all older than the window (or that name a year long past) are left out.
+     Once the dated search found nothing at all twice in a row, Quora's other searches go without
+     the date range at once (each would only be searched twice).
      With *most results first*, later rounds of a lead goal go by results per minute, and a
      platform that has not had its turn yet goes first. Near a lead goal's time limit (12
      minutes before) searching stops so the comments of what was found get read;
@@ -543,7 +546,17 @@ tab of the window and puts the reply into the platform's reply box (under the pe
 comment where it can find it) and copies it. The user checks it there and presses the
 platform's own button, then **Mark as posted** in the desk. Its choices are saved in
 `leadfinder/reply-desk.json`. When `report` ends, it prints how many were posted, put in a
-reply box or skipped; pass that on.
+reply box or skipped; pass that on. The text must stay in the box: Reddit can swap its first box
+for the real editor just after, so the box is watched for a few seconds and the text typed again
+when it is gone. TikTok's box takes the text key by key, and its Post button is checked: when it
+stays off, the desk tells the user to type a space at the end of the text there (when the button
+is on but does nothing, TikTok is limiting how often they comment: they wait).
+
+**Replied before.** Every post or comment the user marks posted, or has put in a reply box, is
+remembered for good (`leadfinder/replied.json`; replies remembered for drafting count too). When
+one comes back in a later search it is marked **you replied before (date)** (or *you put a reply
+in its box before: maybe posted*) in your list, on the Search results and Leads pages and on the
+desk, and it is not counted for the lead goal. Keep it listed (drop it only when it is no lead).
 
 **b) Drafts for the ranked queue** (weekly sweeps, web search and API results). Each draft follows the business details and rules in the config, plus a platform note. For
 example, Reddit replies avoid any marketing tone, X replies stay under 280 characters and

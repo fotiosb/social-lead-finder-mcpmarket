@@ -31,6 +31,8 @@ export const ACTION = {
 };
 // one-line replies there: a line break could send the comment early
 export const ONE_LINE = new Set(['tiktok', 'instagram']);
+/** Platforms whose reply box takes the text only from key presses (typed key by key there). */
+export const KEYED = new Set(['tiktok', 'instagram']);
 
 export const deskFile = () => path.resolve('leadfinder', 'reply-desk.json');
 export const draftsNeededFile = () => path.resolve('leadfinder', 'drafts-needed.json');
@@ -40,13 +42,13 @@ export const draftsFile = () => path.resolve('leadfinder', 'drafts.json');
 /** Every post and lead of the run by id, with what a reply needs: where it goes and what it answers. */
 export function deskItems(run) {
   const out = new Map();
-  for (const p of run.posts || []) out.set(p.id, { id: p.id, kind: 'post', platform: p.platform, text: p.text || '', author: p.author || null, group: p.group || null, url: p.url, replyUrl: p.url, ...(p.anyDate ? { anyDate: true } : {}), ...(p.platform === 'reddit' && !p.bodyRead ? { titleOnly: true } : {}), ...(p.care || needsCare(p.text) ? { care: true } : {}) });
+  for (const p of run.posts || []) out.set(p.id, { id: p.id, kind: 'post', platform: p.platform, text: p.text || '', author: p.author || null, group: p.group || null, url: p.url, replyUrl: p.url, ...(p.anyDate ? { anyDate: true } : {}), ...(p.platform === 'reddit' && !p.bodyRead ? { titleOnly: true } : {}), ...(p.care || needsCare(p.text) ? { care: true } : {}), ...(p.replied ? { replied: p.replied } : {}) });
   for (const l of run.leads || []) {
     const post = postOf(run, l.postId) || {};
     // an X reply and a Quora answer have their own page; other comments are answered on the post
     const own = (l.platform === 'x' || l.platform === 'quora') && /^https?:\/\//.test(l.url || '') ? l.url : null;
     out.set(l.id, { id: l.id, kind: 'comment', platform: l.platform, text: l.text || '', author: l.author || null, url: post.url, replyUrl: own || post.url,
-      postId: l.postId, parentText: post.text || '', parentAuthor: post.author || null, group: post.group || null, ...(l.onSeller ? { onSeller: true } : {}), ...(l.care || needsCare(l.text) ? { care: true } : {}) });
+      postId: l.postId, parentText: post.text || '', parentAuthor: post.author || null, group: post.group || null, ...(l.onSeller ? { onSeller: true } : {}), ...(l.care || needsCare(l.text) ? { care: true } : {}), ...(l.replied ? { replied: l.replied } : {}) });
   }
   return out;
 }
@@ -258,6 +260,20 @@ export async function focusReplyBox() {
   return { ok: true, how: 'found' };
 }
 
+/**
+ * In the platform's page: whether its Post button is on (true), off (false), or not known (null).
+ * TikTok's box can show the text while the button stays off (live test 16: pressing it did nothing).
+ */
+export function postButtonReady(platform) {
+  if (platform !== 'tiktok') return null;
+  const shown = (e) => { const r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2; };
+  const btn = [...document.querySelectorAll('[data-e2e="comment-post"]')].filter(shown).pop();
+  if (!btn) return null;
+  const off = btn.disabled || btn.getAttribute('aria-disabled') === 'true' || btn.getAttribute('data-disabled') === 'true'
+    || /\bdisabled\b/i.test(String(btn.className)) || getComputedStyle(btn).cursor === 'not-allowed';
+  return !off;
+}
+
 /** In the platform's page: whether a box (its shadow parts included) now holds the start of the reply. */
 export function replyBoxHas(start) {
   const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -292,6 +308,7 @@ label.all{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:
 .item{display:flex;gap:10px;align-items:flex-start;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0 0 6px}
 .item.sel{background:var(--sel);border-color:var(--accent)}.item input{margin-top:4px;flex:none;width:17px;height:17px}
 .item .body{min-width:0;flex:1}.meta{font-size:12px;color:var(--muted)}.txt{white-space:pre-wrap;overflow-wrap:anywhere}
+.rb{display:inline-block;font-size:12px;font-weight:700;border-radius:4px;padding:1px 7px;margin:0 6px 0 0;background:var(--warnbg);color:var(--warn);border:1px solid var(--warn)}
 .badge{display:inline-block;font-size:11px;font-weight:600;border-radius:4px;padding:0 6px;margin-left:6px;background:var(--chip);color:var(--muted)}.badge.posted{color:var(--ok)}
 details.post{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:0 0 8px}details.post>summary{cursor:pointer;padding:10px 12px;display:flex;gap:10px;align-items:flex-start}
 details.post>summary input{margin-top:4px;flex:none;width:17px;height:17px}details.post .in{padding:0 12px 8px}details.post .item{border-style:dashed}
@@ -343,7 +360,10 @@ function itemHtml(x,kind){var u=link(x.url);
     :[x.author||'someone',typeof x.score==='number'?'score '+x.score:'',x.postedAt?day(x.postedAt):'',x.care?'take care: mentions self-harm':'',x.onSeller?'on another seller’s post':'',x.local?'names '+((S.run.area||{}).place||'your area'):''].filter(Boolean).join(' · ');
   return '<label class="item" data-row="'+esc(x.id)+'"><input type="checkbox" data-id="'+esc(x.id)+'"><div class="body">'
     +(kind==='post'?(u?'<a class="txt" href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(clip(x.text,400))+'</a>':'<span class="txt">'+esc(clip(x.text,400))+'</span>'):'<span class="txt">'+esc(clip(x.text,800))+'</span>')
-    +'<div class="meta">'+esc(meta)+'<span data-badge="'+esc(x.id)+'"></span>'+((x.reasons||[]).length?' · '+esc(x.reasons.join(', ')):'')+'</div></div></label>'}
+    +'<div class="meta">'+repliedHtml(x)+esc(meta)+'<span data-badge="'+esc(x.id)+'"></span>'+((x.reasons||[]).length?' · '+esc(x.reasons.join(', ')):'')+'</div></div></label>'}
+// a post or comment the user replied to in an earlier search (marked posted, or put in the reply box)
+function repliedText(r){return r.how==='posted'?'You replied to this before ('+r.at+')':'You put a reply in its box before ('+r.at+'): maybe posted'}
+function repliedHtml(x){return x.replied?'<span class="rb">'+esc(repliedText(x.replied))+'</span>':''}
 function who(cap){return S.run.checkedBy==='llama'?'Llama':(cap?'Your':'your')+' AI agent'}
 // the Facebook groups that ask questions before joining: never answered for the user; listed here at the
 // end, to open them all at once and join the ones they like themselves
@@ -430,6 +450,7 @@ function renderEditor(force){var id=current(),x=S.items[id]||{},d=S.desk.items[i
   if(x.kind==='comment')h+='<div class="orig parent">'+esc(clip(x.parentText,400))+'</div>';
   if(x.care)h+='<div class="warn">'+esc(CARE_NOTE)+' No draft is written for it automatically.</div>';
   if(x.onSeller)h+='<div class="warn">'+esc(SELLER_NOTE)+'</div>';
+  if(x.replied)h+='<div class="warn"><b>'+esc(repliedText(x.replied))+'.</b> Check your earlier reply there before writing another.</div>';
   if(x.platform==='tiktok'){var lt=lastOn('tiktok',id),ago=lt?Math.floor((Date.now()-lt)/60000):null;h+='<div class="note">'+esc(TIKTOK_NOTE)+(ago!==null&&ago<15?' <b>Your last TikTok reply went out '+(ago<1?'less than a minute':plural(ago,'minute'))+' ago.</b>':'')+'</div>'}
   h+='<div class="orig txt">'+esc(clip(x.text,2000))+'</div>';
   if(b)h+='<div class="note"><b>'+(S.desk.agentWaiting?'Your AI agent':'Llama')+' is writing this reply.</b> Its box opens when the draft is ready.</div>';

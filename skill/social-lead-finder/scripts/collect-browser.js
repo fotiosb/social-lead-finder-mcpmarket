@@ -61,9 +61,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startForm } from './form.js';
 import { sourcesFor, BROWSER_RISKY, BROWSER_DEFAULT, pickPosts, platformName, PLATFORMS, applyInitOptions } from './setup.js';
 import { onTopic, tidyCounts, topicTerms, scoreItem, parseWhen, keywordHits, normaliseUrl, ASKS, asksFor, showsInterest, looksLikeAd, nobodyAsks } from './rank.js';
-import { makeRun, saveRun, loadRun, dropFromRun, runListing, writeReports, addWebResults, mergeRound, goalStatus, leadCount, markAsking, restoreInRun, restartGoal, reportGroups, GROUPS_NOTE, PROMO_NOTE, groupsHead, groupSearchedLabel, unreadComments } from './review.js';
+import { makeRun, saveRun, loadRun, dropFromRun, runListing, writeReports, addWebResults, mergeRound, goalStatus, leadCount, markAsking, restoreInRun, restartGoal, reportGroups, GROUPS_NOTE, PROMO_NOTE, groupsHead, groupSearchedLabel, unreadComments, rememberReplied } from './review.js';
 import { remember, rememberReply } from './llama-coach.js';
-import { startDesk, deskItems, loadDesk, saveDesk, deskItem, mergeDrafts, findReplyBox, focusReplyBox, replyBoxHas, isDeskUrl, deskView, draftsNeededFile, draftsFile as agentDraftsFile, ONE_LINE } from './desk.js';
+import { startDesk, deskItems, loadDesk, saveDesk, deskItem, mergeDrafts, findReplyBox, focusReplyBox, replyBoxHas, postButtonReady, KEYED, isDeskUrl, deskView, draftsNeededFile, draftsFile as agentDraftsFile, ONE_LINE } from './desk.js';
 import { readAgentFile } from './agentio.js';
 import { loadSettings, llamaStatus, draftWithLlama, systemPrompt, cleanReply, flagReply, chat, ANGLES, PLATFORM_NOTES, ON_SELLER } from './draft.js';
 import { llamaReady, llamaReview, llamaKeywordStep, llamaIdeas } from './local-agent.js';
@@ -77,7 +77,7 @@ const PROFILE = path.join(DIR, 'browser-profile');
 const RAW = path.join(DIR, 'raw');
 const STATE = path.join(DIR, 'browser.json');
 const PROGRESS = path.join(DIR, 'browser-progress.json');
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0)));
 const readJson = (f, fb) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fb; } };
 const writeJson = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(v, null, 2) + '\n'); };
 const list = (v) => (typeof v === 'string' ? v.split(',').map((s) => s.trim()).filter(Boolean) : []);
@@ -1945,9 +1945,13 @@ export async function runJobs({ browser, page, jobs, days: daysIn, scrolls, pace
       if (ui?.stopped?.()) { why = 'stopped'; break; }
       // a group that gave only tips, tutorials or adverts: its other searches are left out (see junkGroup)
       if (j.group && plat.groupFinds?.[j.group]?.left) continue;
+      // Quora: once its search over a date range found nothing at all twice in a row, the rest are
+      // searched without it at once (live test 16: 11 of 16 searches found nothing and ran twice, an hour)
+      if (p === 'quora' && plat.datedDead >= 2 && !j.anyTime && !j.again && !isFeed(j)) { j.anyTime = true; j.direct = true; }
       // Quora's second try of a search that found nothing is part of that search: it is not cut off
-      if (!j.anyTime && reserveHit(plat, before)) { why = lastShare ? 'reserve' : 'share'; break; }
-      if (!j.anyTime && shareHit()) { why = 'share'; break; }
+      const counts = !j.anyTime || j.direct;
+      if (counts && reserveHit(plat, before)) { why = lastShare ? 'reserve' : 'share'; break; }
+      if (counts && shareHit()) { why = 'share'; break; }
       if (k) await pause(pace.between, ui);
       const was = days; days = daysNow();
       if (days !== was) console.log(`  from now on: posts from the last ${days} days (you allowed a wider date window)`);
@@ -1975,7 +1979,9 @@ export async function runJobs({ browser, page, jobs, days: daysIn, scrolls, pace
         if (again.length) { queue.push(...again); console.log(`  the check may have hidden earlier results: the earlier searches that found nothing are searched again at the end: ${again.map((e) => `"${e.kw}"`).join(', ')}`); }
       }
       if (why === 'skip' || why === 'stopped') break;
-      markDone(j); if (!j.anyTime) plat.searches++;
+      markDone(j); if (!j.anyTime || j.direct) plat.searches++;
+      if (p === 'quora' && !j.anyTime && !isFeed(j)) plat.datedDead = j.result.early === 'no results' ? (plat.datedDead || 0) + 1 : 0;
+      if (j.direct && plat.datedDead === 2 && !plat.saidDirect) { plat.saidDirect = true; console.log('  (Quora: its search over the date window found nothing twice in a row, so the rest are searched without it, most relevant first; old questions are left out later)'); }
       // a search whose results were all found before is not a dry one: the platform still has them (live test 14)
       // tips, tutorials and adverts are not new finds either
       const real = j.result.fresh - (j.result.junk || 0);
@@ -1983,6 +1989,8 @@ export async function runJobs({ browser, page, jobs, days: daysIn, scrolls, pace
       if (j.group) {
         const g = (plat.groupFinds ||= {})[j.group] ||= { posts: 0, junk: 0 };
         g.posts += j.result.fresh; g.junk += j.result.junk || 0;
+        g.searches = (g.searches || 0) + 1; g.old = (g.old || 0) + (j.result.old || 0);
+        if (!g.left && oldGroup(g)) { g.left = true; console.log(`  ${j.result.groupName || j.group}: its ${g.searches} searches found only posts older than the date window (${g.old}), so its other searches are left out this time`); }
         if (!g.left && junkGroup(g)) { g.left = true; console.log(`  ${j.result.groupName || j.group}: its ${g.posts} posts so far are all tips, tutorials or adverts (nobody asks there), so its other searches are left out this time`); }
       }
       jobsDone.push({ key: jobKey(j), p, kw: j.kw, group: j.group || null, ...(isFeed(j) ? { feed: true } : {}), fresh: j.result.fresh, old: j.result.old || 0, why, days: dNow,
@@ -2094,6 +2102,9 @@ const jobKey = (j) => `${j.p}|${j.group || ''}|${j.kw}`;
  * for the rest of the search (live test 15: two "help" groups gave 36 posts, every one a tutorial).
  */
 export const JUNK_GROUP_POSTS = 6;
+/** A group whose searches found only old posts (3 searches or more, 30 old posts or more, none new): left for this search. */
+export const OLD_GROUP_SEARCHES = 3;
+export const oldGroup = (g) => !!g && (g.searches || 0) >= OLD_GROUP_SEARCHES && !g.posts && (g.old || 0) >= 30;
 export const junkGroup = (g) => !!g && g.posts >= JUNK_GROUP_POSTS && g.junk >= g.posts;
 
 /**
@@ -2200,7 +2211,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
       // a page that is still loading has no box yet: one more try a few seconds later
       let r = await find();
       if (!r?.ok) { await wait([3, 5]); r = await find(); }
-      let missed = false;
+      let missed = false; let postOff = false;
       if (r?.ok) {
         const lines = ONE_LINE.has(it.platform) ? [text.replace(/\s*\n+\s*/g, ' ').trim()] : text.split(/\r?\n/);
         const type = async () => {
@@ -2209,30 +2220,54 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
           for (const [k, line] of lines.entries()) {
             // Shift+Enter: a new line; plain Enter could send the reply on some platforms
             if (k) { await replyTab.keyboard.down('Shift'); await replyTab.keyboard.press('Enter'); await replyTab.keyboard.up('Shift'); }
-            if (line) await replyTab.keyboard.sendCharacter(line);
+            // TikTok's box (and Instagram's) keeps its own copy of the text, filled from key presses: text
+            // put in all at once can show in the box while its Post button stays off (live test 16), so
+            // it is typed key by key there
+            if (line) { if (KEYED.has(it.platform)) await replyTab.keyboard.type(line, { delay: 20 + Math.floor(Math.random() * 25) }); else await replyTab.keyboard.sendCharacter(line); }
           }
         };
         const start = lines.find((l) => l.trim()) || '';
+        const has = () => evalIn(replyTab, replyBoxHas, start, 5000).catch(() => true);
+        // the text must be in the box, and stay there: Reddit can swap its first box for the real
+        // editor a moment after the text went in, and the text is gone (live test 16: it showed, then
+        // vanished). It is watched for a few seconds and typed again into the box there then (twice at most).
+        const stays = async () => { for (const ms of [900, 1400, 1800]) { await sleep(ms); if (!await has()) return false; } return true; };
         await type();
-        await wait([0.8, 1.2]);
-        // the text must really be in a box: else once more (the real editor is there now), else the user pastes it
-        if (!await evalIn(replyTab, replyBoxHas, start, 5000).catch(() => true)) {
+        let held = await stays();
+        for (let t = 0; !held && t < 2; t++) {
           const again = await find();
-          if (again?.ok) { r = again; await type(); await wait([0.8, 1.2]); }
-          missed = !await evalIn(replyTab, replyBoxHas, start, 5000).catch(() => true);
+          if (again?.ok) r = again;
+          if (!await has()) await type();
+          held = await stays();
+        }
+        missed = !held;
+        // TikTok: the text shows, but its Post button must have taken it too; else typed once more
+        if (held) {
+          let ready = await evalIn(replyTab, postButtonReady, it.platform, 5000).catch(() => null);
+          if (ready === false) {
+            const again = await find();
+            if (again?.ok) { r = again; if (!await has()) await type(); await sleep(1200); }
+            ready = await evalIn(replyTab, postButtonReady, it.platform, 5000).catch(() => null);
+          }
+          postOff = ready === false;
         }
       }
       await setWindow(replyTab, 'normal');
       await replyTab.bringToFront().catch(() => {});
       q.status = 'sent'; q.sentAt = new Date().toISOString(); save();
+      // put in the reply box: marked in later searches too ("maybe posted"), even if never marked posted here
+      try { if (r?.ok && !missed) rememberReplied({ kind: it.kind, url: it.url, text: it.text, platform: it.platform, how: 'sent' }); } catch { /* a bonus */ }
       if (!r?.ok) return { html: `The ${esc(name)} page is open in the next tab, but its reply box wasn't found. Your reply is copied: click ${esc(name)}'s reply box there, press Ctrl+V, and post it with ${esc(name)}'s own button.` };
+      if (postOff) return { html: `Your reply is in ${esc(name)}'s reply box in the next tab (and copied), but ${esc(name)}'s Post button has not turned on. Click at the end of the text there and type a space, then delete it: that turns the button on. Then post it and come back here to press <b>Mark as posted</b>.` };
       if (missed) return { html: `The ${esc(name)} page is open in the next tab, but its reply box didn't take the text. Your reply is copied: click ${esc(name)}'s reply box there, press Ctrl+V, check it and post it with ${esc(name)}'s own button.` };
       const under = it.kind === 'comment' && r.how === 'post'
         ? ` ${esc(it.author || 'Their')}'s comment had no Reply button that could be found, so it is in the post's main box; you may prefer to paste it under their comment instead (it is copied).` : '';
       // Quora saves an answer box's text as a draft at once: say where it stays if it is not posted
       const draftNote = it.platform === 'quora' && r.how === 'post'
         ? ' If you decide not to post it, Quora keeps it as an answer draft: discard it under Answer &gt; Drafts (quora.com/drafts).' : '';
-      return { html: `Your reply is in ${esc(name)}'s reply box in the next tab (and copied).${under}${draftNote} Check it there and press ${esc(name)}'s own button to post it, then come back to this tab and press <b>Mark as posted</b>.` };
+      // TikTok's button can do nothing when TikTok limits how often someone comments
+      const tikNote = it.platform === 'tiktok' ? ' If TikTok\'s Post button does nothing, click at the end of your text and type a space (then delete it); if it still does nothing, TikTok is limiting how often you comment: wait several minutes, then press it again.' : '';
+      return { html: `Your reply is in ${esc(name)}'s reply box in the next tab (and copied).${under}${draftNote}${tikNote} Check it there and press ${esc(name)}'s own button to post it, then come back to this tab and press <b>Mark as posted</b>.` };
     } catch (e) {
       if (!isConnected(browser)) { finish('closed'); return { error: 'The window was closed.' }; }
       return { error: `Could not open ${name}: ${e.message.split('\n')[0]}. Your reply is copied.` };
@@ -2310,7 +2345,12 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
         if (a.status === 'posted') {
           q.postedAt = new Date().toISOString();
           const it = items.get(a.id); // the user answered it: a lead, and their reply a voice example
-          if (it) { learn([learnRow(it, true, 'user')]); try { rememberReply({ url: it.postId ? undefined : it.url, post: it.text, reply: q.text, platform: it.platform }); } catch { /* a bonus */ } }
+          if (it) {
+            learn([learnRow(it, true, 'user')]);
+            try { rememberReply({ url: it.postId ? undefined : it.url, post: it.text, reply: q.text, platform: it.platform }); } catch { /* a bonus */ }
+            // marked "you replied before" when it comes back in a later search
+            try { rememberReplied({ kind: it.kind, url: it.url, text: it.text, platform: it.platform, how: 'posted' }); } catch { /* a bonus */ }
+          }
         }
         save(); return { ok: true };
       }
@@ -2466,7 +2506,8 @@ async function finishRun(result, skipped, opts, browser, goal = null, area = nul
     if (!(agentIsLlama(opts) && !run.goal && !run.posts.length && !run.leads.length)) {
       console.log(agentLine(opts, 'REVIEW NEEDED: check every post (p..) and lead (c..) above against what the user promotes (above). Drop the ones that are not real leads for it'
         + ' and open the pages: node scripts/collect-browser.js report --drop p3,c7 (or just `report` when all are fine). A post by another seller (an advert, a shop) whose comments hold leads:'
-        + ' --sellers p5 instead of --drop p5 drops the post but keeps those leads (marked as on another seller\'s post); --drop p5 takes its leads with it.'));
+        + ' --sellers p5 instead of --drop p5 drops the post but keeps those leads (marked as on another seller\'s post); --drop p5 takes its leads with it.'
+        + ' One marked "you replied before" was answered by the user in an earlier search: it stays listed and marked so, and is not counted for the lead goal; drop it only when it is no real lead.'));
     }
     if (run.goal) {
       saveRun({ ...run, goal: { ...run.goal, awaiting: true } });

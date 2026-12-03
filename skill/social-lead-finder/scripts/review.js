@@ -13,6 +13,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normaliseUrl, offTopicKey, collectRecords, normaliseRecord, onTopic, topicTerms, postAsks, needsCare, looksLikeHowTo, nobodyAsks } from './rank.js';
+import { keyOf } from './llama-coach.js';
 
 const isMain = () => !!process.argv[1] && path.resolve(fileURLToPath(import.meta.url)).toLowerCase() === path.resolve(process.argv[1]).toLowerCase();
 const DIR = path.resolve('leadfinder');
@@ -185,7 +186,7 @@ export function resultsHtml(found, meta = {}) {
     const text = String(it.text || '').replace(/\s+/g, ' ').trim() || '(no text)';
     const short = text.length > 320 ? `${text.slice(0, 320)}…` : text;
     const replies = typeof it.comments === 'number' ? `${it.comments} ${p === 'quora' ? (it.comments === 1 ? 'answer' : 'answers') : (it.comments === 1 ? 'reply' : 'replies')}` : '';
-    const bits = [replies, typeof it.views === 'number' ? `${it.views.toLocaleString('en')} views` : '', when(it.postedAt), it.author ? `by ${it.author}` : '', it.group || '', it.foundVia ? `keyword: ${it.foundVia}` : '']
+    const bits = [it.replied ? repliedLabel(it.replied).toUpperCase() : '', replies, typeof it.views === 'number' ? `${it.views.toLocaleString('en')} views` : '', when(it.postedAt), it.author ? `by ${it.author}` : '', it.group || '', it.foundVia ? `keyword: ${it.foundVia}` : '']
       .filter(Boolean).map((b) => `<span>${escHtml(b)}</span>`).join('');
     return `<li class="item" data-p="${escHtml(p)}" data-t="${escHtml(text.toLowerCase())}">${url ? `<a href="${escHtml(url)}" target="_blank" rel="noopener noreferrer">${escHtml(short)}</a>` : `<span>${escHtml(short)}</span>`}`
       + `<div class="meta">${bits}${url ? `<span class="host">${escHtml(new URL(url).hostname.replace(/^www\./, ''))}</span>` : ''}</div></li>`;
@@ -391,7 +392,8 @@ export function restartGoal(run, now = Date.now()) {
 }
 
 /** Leads in a run: posts that ask for something themselves, plus the comments that do. */
-export const leadCount = (run) => run.posts.filter((p) => p.asks).length + run.leads.length;
+// a post or comment the user replied to in an earlier search is no new lead: it is not counted
+export const leadCount = (run) => run.posts.filter((p) => p.asks && !p.replied).length + run.leads.filter((l) => !l.replied).length;
 
 /** The AI agent's correction of which posts ask for something (`report --asking p3 --not-asking p7`). */
 export function markAsking(run, yes = [], no = []) {
@@ -470,7 +472,58 @@ export function addWebResults(run, { now = Date.now() } = {}) {
     droppedItems: { posts: [...(run.droppedItems?.posts || []), ...a.outPosts], leads: run.droppedItems?.leads || [] } }, added: a.posts };
 }
 
-export const saveRun = (run) => { fs.mkdirSync(here(), { recursive: true }); writeJson(RUN_FILE(), run); return run; };
+export const saveRun = (run) => { fs.mkdirSync(here(), { recursive: true }); run = markReplied(run); writeJson(RUN_FILE(), run); return run; };
+
+// ------------------------------------------------ what the user replied to before ----
+// The posts and comments the user answered in an earlier search (marked posted on the reply desk, or
+// put in the platform's reply box there) come back in later searches: they are marked so everywhere
+// (the AI agent's list, the Search results and Leads pages, the reply desk) and are not counted for
+// the lead goal. leadfinder/replied.json holds them for good; the replies remembered for drafting
+// (llama-memory.json) count too, so replies from before this file existed are known as well.
+export const REPLIED_FILE = () => path.join(here(), 'replied.json');
+const repliedKeys = ({ kind, url, text }) => (kind === 'comment' ? [keyOf({ text })] : [url && keyOf({ url }), text && keyOf({ text })].filter(Boolean));
+/** Remembers that the user replied to a post or comment: how 'posted' (marked so) or 'sent' (put in the reply box). */
+export function rememberReplied({ kind = 'post', url, text, platform, how = 'posted' }, { dir = here(), now = new Date().toISOString() } = {}) {
+  const keys = repliedKeys({ kind, url, text });
+  if (!keys.length) return false;
+  fs.mkdirSync(dir, { recursive: true });
+  const f = path.join(dir, 'replied.json');
+  const old = readJson(f, {}).items || [];
+  const prev = old.find((r) => keys.includes(r.key));
+  // a reply marked posted stays so when it is only put in the box again
+  const h = prev?.how === 'posted' && how !== 'posted' ? 'posted' : how;
+  const add = keys.map((key) => ({ key, kind, platform: platform || '', how: h, at: now, ...(url && kind !== 'comment' ? { url: String(url).slice(0, 300) } : {}) }));
+  writeJson(f, { items: [...add, ...old.filter((r) => !keys.includes(r.key))].slice(0, 5000) });
+  return true;
+}
+/** Every reply known: key -> {at, how}. */
+export function repliedBefore(dir = here()) {
+  const m = new Map();
+  const put = (key, at, how) => { if (!key || !at) return; const o = m.get(key); if (!o || (how === 'posted' && o.how !== 'posted') || (how === o.how && String(at) > String(o.at))) m.set(key, { at: String(at), how }); };
+  for (const r of readJson(path.join(dir, 'llama-memory.json'), {}).replies || []) put(r.key, r.at, 'posted');
+  for (const r of readJson(path.join(dir, 'replied.json'), {}).items || []) put(r.key, r.at, r.how === 'sent' ? 'sent' : 'posted');
+  return m;
+}
+/** Marks the run's posts and comment leads the user replied to before this search began: {replied: {at: '2026-12-02', how}}. */
+export function markReplied(run, dir = here()) {
+  if (!run?.posts) return run;
+  const m = repliedBefore(dir);
+  if (!m.size) return run;
+  const since = Date.parse(run.at) || Infinity;
+  const mark = (x, kind) => {
+    if (x.replied) return x;
+    for (const k of repliedKeys({ kind, url: x.url, text: x.text })) {
+      const r = m.get(k);
+      if (r && (Date.parse(r.at) || 0) < since) return { ...x, replied: { at: r.at.slice(0, 10), how: r.how } };
+    }
+    return x;
+  };
+  const d = run.droppedItems || {};
+  return { ...run, posts: run.posts.map((p) => mark(p, 'post')), leads: (run.leads || []).map((l) => mark(l, 'comment')),
+    ...(run.droppedItems ? { droppedItems: { ...d, posts: (d.posts || []).map((p) => mark(p, 'post')), leads: (d.leads || []).map((l) => mark(l, 'comment')) } } : {}) };
+}
+/** " (you replied on 2026-12-02)" for a list line. */
+export const repliedLabel = (r) => (!r ? '' : r.how === 'posted' ? `you replied before (${r.at})` : `you put a reply in its box before (${r.at}; maybe posted)`);
 export const loadRun = () => readJson(RUN_FILE(), null);
 
 /**
@@ -542,7 +595,7 @@ export function runListing(run, log = console.log) {
   log(`RESULTS (${run.posts.length} posts; "asks" marks a post asking for something itself, which counts as a lead):`);
   for (const [platform, posts] of Object.entries(byP)) {
     log(`${LABELS[platform] || platform}:`);
-    for (const p of posts) log(`  ${p.id} [${typeof p.comments === 'number' ? `${p.comments} repl${p.comments === 1 ? 'y' : 'ies'}` : '? replies'}${p.foundVia === 'web search' ? ', web search' : ''}${p.asks ? ', asks' : ''}${p.howTo ? ', how-to or news post: nobody asks in it' : ''}${p.ad ? ', advert or shop post: nobody asks in it' : ''}${p.care ? ', TAKE CARE: mentions self-harm' : ''}${p.commentsUnread ? ', comments not read yet' : ''}${p.anyDate ? ', date not known (found without the date filter: check it is recent)' : ''}${p.local ? ', names your area' : ''}] ${clip(p.text, 140)} ${httpUrl(p.url) || ''}`.trimEnd());
+    for (const p of posts) log(`  ${p.id} [${typeof p.comments === 'number' ? `${p.comments} repl${p.comments === 1 ? 'y' : 'ies'}` : '? replies'}${p.foundVia === 'web search' ? ', web search' : ''}${p.asks ? ', asks' : ''}${p.howTo ? ', how-to or news post: nobody asks in it' : ''}${p.ad ? ', advert or shop post: nobody asks in it' : ''}${p.care ? ', TAKE CARE: mentions self-harm' : ''}${p.replied ? `, ${repliedLabel(p.replied).toUpperCase()}: not counted as a new lead` : ''}${p.commentsUnread ? ', comments not read yet' : ''}${p.anyDate ? ', date not known (found without the date filter: check it is recent)' : ''}${p.local ? ', names your area' : ''}] ${clip(p.text, 140)} ${httpUrl(p.url) || ''}`.trimEnd());
   }
   const outside = (run.droppedItems?.posts || []).filter((p) => p.why === 'area');
   if (outside.length) {
@@ -552,7 +605,7 @@ export function runListing(run, log = console.log) {
   log(`LEADS IN COMMENTS (${run.leads.length}):`);
   for (const l of run.leads) {
     const p = postOf(run, l.postId);
-    log(`  ${l.id} on ${l.postId} [${LABELS[l.platform] || l.platform}, score ${l.score}${l.onSeller ? ", on another seller's post" : ''}${l.care ? ', TAKE CARE: mentions self-harm' : ''}] ${l.author ? `${l.author}: ` : ''}${clip(l.text, 160)}${p ? `  (post: ${clip(p.text, 60)})` : ''}`);
+    log(`  ${l.id} on ${l.postId} [${LABELS[l.platform] || l.platform}, score ${l.score}${l.onSeller ? ", on another seller's post" : ''}${l.care ? ', TAKE CARE: mentions self-harm' : ''}${l.replied ? `, ${repliedLabel(l.replied).toUpperCase()}: not counted as a new lead` : ''}] ${l.author ? `${l.author}: ` : ''}${clip(l.text, 160)}${p ? `  (post: ${clip(p.text, 60)})` : ''}`);
   }
 }
 
@@ -577,7 +630,7 @@ export function leadsHtml(run) {
     const seller = p.why === 'seller';
     return `<details class="post" data-p="${escHtml(p.platform)}"><summary><span class="plat">${escHtml(LABELS[p.platform] || p.platform)}</span> <b>${ls.length}</b> potential lead${ls.length === 1 ? '' : 's'}${seller ? " · <i>on another seller's post</i>" : ''} · ${escHtml(clip(p.text, 160) || '(post)')}</summary>`
       + `<div class="in">${seller ? `<p class="open note">${escHtml(SELLER_NOTE)}</p>` : ''}<p class="open">${url ? `<a href="${escHtml(url)}" target="_blank" rel="noopener noreferrer">Open the post</a> to reply under these comments.` : ''}</p><ul>`
-      + ls.map((l) => `<li><div class="who">${escHtml(l.author || 'someone')}${typeof l.comments === 'number' && l.comments ? ` · ${l.comments} repl${l.comments === 1 ? 'y' : 'ies'}` : ''}${l.postedAt ? ` · ${escHtml(dateOf(l.postedAt))}` : ''}</div>`
+      + ls.map((l) => `<li><div class="who">${escHtml(l.author || 'someone')}${typeof l.comments === 'number' && l.comments ? ` · ${l.comments} repl${l.comments === 1 ? 'y' : 'ies'}` : ''}${l.postedAt ? ` · ${escHtml(dateOf(l.postedAt))}` : ''}${l.replied ? ` · <b>${escHtml(repliedLabel(l.replied))}</b>` : ''}</div>`
         + `<div class="txt">${escHtml(clip(l.text, 1200))}</div><div class="why">${(l.reasons || []).map((r) => `<span>${escHtml(r)}</span>`).join('')}</div></li>`).join('')
       + '</ul></div></details>';
   };
