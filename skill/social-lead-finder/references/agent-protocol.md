@@ -25,7 +25,8 @@ comma are tolerated, but plain JSON is best. Always copy the `requestId` you wer
 | `AI: the free local Llama checks the leads` / `For the local Llama (...)` | Llama does the checks and keyword steps for this search, in the same process: those lines are its questions, not yours. Do not run `report` for them. |
 | `LLAMA NOT READY` | Only with Llama as the AI: Ollama can't be reached. `node scripts/llama-setup.js status`; with the user's OK to download, `install --yes`; then `report --agent llama`. |
 | `YOU REPLIED BEFORE` (in a post or lead line) | The user answered it in an earlier search. It is marked so on the pages and not counted for the lead goal: keep it unless it is no real lead; don't draft for it unless the user selects it. |
-| `FACEBOOK GROUPS TO JOIN` | Groups that ask questions before joining were not joined (never answer them). Tell the user in one line: the Search results page lists them with a button that opens them all, to join themselves if they like. |
+| `FACEBOOK GROUPS TO JOIN` | Groups whose joining had a problem (questions to answer, a Join that did not work, a check) were not joined, and the search never tries them again (never answer their questions). Tell the user in one line: the Search results page lists them with their reasons and a button that opens them all, to join themselves if they like. |
+| The user wants to see the search window | It searches out of sight, off the screen. Run `node scripts/collect-browser.js show` to bring it back; the search moves it away again at its next step. |
 | `Done:` with no `REVIEW NEEDED` | The pages are open in the window; tell the user in a short summary. |
 
 Never: press Post, Send, Reply or Join on any platform yourself; type passwords; solve CAPTCHAs;

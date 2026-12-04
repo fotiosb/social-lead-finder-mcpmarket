@@ -411,7 +411,9 @@ export function goalStatus(run, now = Date.now(), { beforeCheck = false } = {}) 
   const g = run?.goal;
   if (!g?.target) return null;
   const kept = leadCount(run); const round = g.rounds || 1;
-  const asking = run.posts.filter((p) => p.asks).length;
+  const asking = run.posts.filter((p) => p.asks && !p.replied).length;
+  const inComments = run.leads.filter((l) => !l.replied).length;
+  const repliedN = run.posts.filter((p) => p.asks && p.replied).length + run.leads.filter((l) => l.replied).length;
   const why = kept >= g.target ? 'reached' : g.stopped ? 'stopped'
     : now - (Date.parse(g.startedAt) || now) > (g.maxHours || 4) * 3600000 ? 'time'
       : g.exhausted ? 'exhausted' : round - (g.roundBase || 0) >= GOAL_MAX_ROUNDS ? 'rounds' : null;
@@ -423,7 +425,7 @@ export function goalStatus(run, now = Date.now(), { beforeCheck = false } = {}) 
   return { target: g.target, kept, round, open: !why, why,
     text: `${why === 'reached' && !before ? `Lead goal reached: ${kept} lead${kept === 1 ? '' : 's'}${checked}, goal ${g.target}`
       : why === 'reached' ? `Lead goal: ${kept} possible lead${kept === 1 ? '' : 's'}${checked}, goal ${g.target}` : `Lead goal: ${kept} of ${g.target} lead${g.target === 1 ? '' : 's'}${checked}`}`
-      + ` (${asking} asking post${asking === 1 ? '' : 's'}, ${run.leads.length} in comments), after ${round} round${round === 1 ? '' : 's'}${said ? ` (${said})` : ''}.` };
+      + ` (${asking} asking post${asking === 1 ? '' : 's'}, ${inComments} in comments${repliedN ? `; ${repliedN} more you replied to before, not counted` : ''}), after ${round} round${round === 1 ? '' : 's'}${said ? ` (${said})` : ''}.` };
 }
 
 const WEB_FILE = /^[a-z]+-web-.*\.json$/i;

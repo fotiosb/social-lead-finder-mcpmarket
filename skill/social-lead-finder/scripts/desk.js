@@ -274,6 +274,26 @@ export function postButtonReady(platform) {
   return !off;
 }
 
+/**
+ * In the platform's page: whether the start of the reply now shows outside any box (posted: a new
+ * comment on the page), shadow parts included.
+ */
+export function replyPosted(start) {
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const want = norm(start).slice(0, 30);
+  if (want.length < 12) return false;
+  const EDIT = '[contenteditable="true"], [contenteditable="plaintext-only"], textarea, input';
+  const roots = [document];
+  for (let i = 0; i < roots.length; i++) for (const el of roots[i].querySelectorAll('*')) if (el.shadowRoot) roots.push(el.shadowRoot);
+  for (const root of roots) {
+    for (const el of root.querySelectorAll('p, span, div, li')) {
+      if (el.childElementCount > 6 || el.closest(EDIT) || el.querySelector(EDIT)) continue;
+      if (norm(el.textContent).includes(want)) return true;
+    }
+  }
+  return false;
+}
+
 /** In the platform's page: whether a box (its shadow parts included) now holds the start of the reply. */
 export function replyBoxHas(start) {
   const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -369,8 +389,8 @@ function who(cap){return S.run.checkedBy==='llama'?'Llama':(cap?'Your':'your')+'
 // end, to open them all at once and join the ones they like themselves
 var tjMsg='';
 function toJoinHtml(){var l=S.run.toJoin||[];if(!l.length)return '';
-  return '<div class="lines tojoin"><p><b>Facebook groups to join yourself ('+l.length+'):</b> '+(l.length===1?'it asks':'they ask')+' questions before you can join, and this tool never answers them for you. If you like, open them all, answer their questions and press Join in each; they are searched either way.</p><ul class="rl">'
-    +l.map(function(g){var u=link(g.url);return '<li>'+(u?'<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(g.name||u)+'</a>':esc(g.name||''))+' <button data-tj="group-joined" data-url="'+esc(g.url)+'">Joined ✓</button> <button data-tj="group-forget" data-url="'+esc(g.url)+'" title="Take it off this list (it is still searched)">Not for me</button></li>'}).join('')
+  return '<div class="lines tojoin"><p><b>Facebook groups to join yourself ('+l.length+'):</b> joining '+(l.length===1?'it':'them')+' had a problem (questions to answer, a Join that did not work, a check), so the search left '+(l.length===1?'it':'them')+' for you and never tries again. If you like, open them all, answer any questions and press Join in each; they are searched either way.</p><ul class="rl">'
+    +l.map(function(g){var u=link(g.url);return '<li>'+(u?'<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(g.name||u)+'</a>':esc(g.name||''))+(g.why?' <span class="note">'+esc(g.why)+'</span>':'')+' <button data-tj="group-joined" data-url="'+esc(g.url)+'">Joined ✓</button> <button data-tj="group-forget" data-url="'+esc(g.url)+'" title="Take it off this list (it is still searched)">Not for me</button></li>'}).join('')
     +'</ul><div class="row"><button class="primary" data-tj="open-groups">Open '+(l.length===1?'it':'all '+l.length)+' to join</button><span class="note" id="tjmsg">'+tjMsg+'</span></div></div>'}
 function buildResults(){var dp=((S.run.droppedItems||{}).posts||[]).filter(function(x){return x.why!=='area'}).length,g=groups(S.run.posts),h=nav()+'<h1>Search results</h1>'+((S.run.groupsFound||[]).length?'<div class="lines"><p><b>'+esc(S.run.groupsHead||('New Facebook groups found this time ('+S.run.groupsFound.length+')'))+':</b></p><ul class="rl">'+S.run.groupsFound.map(function(g){var u=link(g.url);return '<li>'+(u?'<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(g.name||u)+'</a>':esc(g.name||''))+(g.meta?' <span class="note">'+esc(g.meta)+'</span>':'')+(g.label?' <span class="note">· '+esc(g.label)+'</span>':'')+'</li>'}).join('')+'</ul><p class="note">'+esc(S.run.groupsNote||'')+'</p></div>':'')+toJoinHtml()+((S.run.report||[]).length?'<div class="lines"><p><b>'+(S.run.review==='agent'?'What the search found, before '+(S.run.checkedBy==='llama'?'Llama&#39;s':'your AI agent&#39;s')+' check:':'What the search found:')+'</b></p>'+report()+'</div>':'')+(dp?'<p class="sub">'+plural(S.run.posts.length,'post')+' shown. '+who(1)+' dropped '+dp+' that '+(dp===1?'was not a real lead':'were not real leads')+' for what you promote (off-topic, too far away, or ads and posts by other sellers).</p>':'')+(S.run.goalText?'<p class="sub goal">'+esc(S.run.goalText)+(S.run.goalShort?' <button data-a="search-again">Search again</button> <span class="note">another round, with a new '+S.run.goalShort+'-hour limit from now</span>':'')+'</p>':'')+'<p class="sub">Tick the posts you want to answer, then choose below how the replies get written. You check and post every reply yourself.</p>';
   Object.keys(g).forEach(function(p){h+='<div class="sec"><h2>'+esc(LABELS[p]||p)+' <span class="note">'+g[p].length+' post'+(g[p].length===1?'':'s')+'</span></h2><label class="all"><input type="checkbox" data-all="'+esc(g[p].map(function(x){return x.id}).join(','))+'"> Select all on '+esc(LABELS[p]||p)+'</label></div>'+g[p].map(function(x){return itemHtml(x,'post')}).join('')});

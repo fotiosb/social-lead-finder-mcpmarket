@@ -63,7 +63,7 @@ import { sourcesFor, BROWSER_RISKY, BROWSER_DEFAULT, pickPosts, platformName, PL
 import { onTopic, tidyCounts, topicTerms, scoreItem, parseWhen, keywordHits, normaliseUrl, ASKS, asksFor, showsInterest, looksLikeAd, nobodyAsks } from './rank.js';
 import { makeRun, saveRun, loadRun, dropFromRun, runListing, writeReports, addWebResults, mergeRound, goalStatus, leadCount, markAsking, restoreInRun, restartGoal, reportGroups, GROUPS_NOTE, PROMO_NOTE, groupsHead, groupSearchedLabel, unreadComments, rememberReplied } from './review.js';
 import { remember, rememberReply } from './llama-coach.js';
-import { startDesk, deskItems, loadDesk, saveDesk, deskItem, mergeDrafts, findReplyBox, focusReplyBox, replyBoxHas, postButtonReady, KEYED, isDeskUrl, deskView, draftsNeededFile, draftsFile as agentDraftsFile, ONE_LINE } from './desk.js';
+import { startDesk, deskItems, loadDesk, saveDesk, deskItem, mergeDrafts, findReplyBox, focusReplyBox, replyBoxHas, replyPosted, postButtonReady, KEYED, isDeskUrl, deskView, draftsNeededFile, draftsFile as agentDraftsFile, ONE_LINE } from './desk.js';
 import { readAgentFile } from './agentio.js';
 import { loadSettings, llamaStatus, draftWithLlama, systemPrompt, cleanReply, flagReply, chat, ANGLES, PLATFORM_NOTES, ON_SELLER } from './draft.js';
 import { llamaReady, llamaReview, llamaKeywordStep, llamaIdeas } from './local-agent.js';
@@ -79,6 +79,8 @@ const STATE = path.join(DIR, 'browser.json');
 const PROGRESS = path.join(DIR, 'browser-progress.json');
 const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, Number(ms) || 0)));
 const readJson = (f, fb) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return fb; } };
+/** "PC Builds &amp; Hardware" -> "PC Builds & Hardware" (names read from Facebook's markup). */
+export const decodeHtml = (s) => (typeof s !== 'string' ? s : s.replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (m, k) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'", nbsp: ' ' })[k]));
 const writeJson = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(v, null, 2) + '\n'); };
 const list = (v) => (typeof v === 'string' ? v.split(',').map((s) => s.trim()).filter(Boolean) : []);
 const EXIT_LOGIN = 3;
@@ -374,20 +376,46 @@ async function openWindow(opts, { quiet = false, fresh = false } = {}) {
 }
 
 /**
- * The window's state: 'minimized', 'normal' (restored and shown in front, for a login or a check),
- * or 'restored' (normal size, not pushed in front when it already is not minimized). Nothing
- * changes when the window is already in that state.
+ * The window while it searches is kept out of sight: at its normal size, moved off the screen (it
+ * stays in the taskbar). A page in such a window is drawn as on screen (with the background flags:
+ * Facebook shows its posts, Reddit its comments, a click on Join works), while a minimized window is
+ * hidden from its pages. So the window is never minimized and never brought up for Facebook or for
+ * joining its groups (live test 17: the user saw the minimized window come up for both). Asked for
+ * 'minimized' or 'restored' (the search's two states), it goes out of sight; 'normal' brings it back
+ * where it was, in front, for the user (the form, a login, a check, the reply desk). With
+ * --minimize the window is minimized instead, as before (Facebook then needs it on screen).
  */
-async function setWindow(page, state) {
+export const AWAY = { left: -31000, top: 0 };
+export const isAway = (b) => !!b && b.windowState === 'normal' && Number(b.left) <= -20000;
+let minimizeMode = false; // --minimize
+/** Where the window was on screen (kept in browser.json for the next command), or null. */
+const onScreenBounds = () => readJson(STATE, {}).onScreen || null;
+const keepOnScreen = (b) => { if (!b || isAway(b) || b.windowState === 'minimized') return; const st = readJson(STATE, null); if (st) writeJson(STATE, { ...st, onScreen: { left: b.left, top: b.top, width: b.width, height: b.height, maximized: b.windowState === 'maximized' } }); };
+export async function setWindow(page, state) {
   try {
     const s = await page.createCDPSession();
     const { windowId, bounds } = await s.send('Browser.getWindowForTarget');
-    const want = state === 'restored' ? 'normal' : state;
-    if (bounds?.windowState !== want) await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: want } });
+    if (!minimizeMode && (state === 'minimized' || state === 'restored')) {
+      // out of sight: never minimized, so never "restored" later
+      if (!isAway(bounds)) {
+        keepOnScreen(bounds);
+        if (bounds.windowState === 'maximized' || bounds.windowState === 'fullscreen') await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+        await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal', ...AWAY } });
+      }
+    } else if (state === 'normal' && (isAway(bounds) || bounds.windowState === 'minimized')) {
+      const o = onScreenBounds() || { left: 80, top: 40 };
+      await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal', left: o.left, top: o.top, ...(o.width ? { width: o.width, height: o.height } : {}) } });
+      if (o.maximized) await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'maximized' } });
+    } else {
+      const want = state === 'restored' ? 'normal' : state;
+      if (want === 'minimized') keepOnScreen(bounds);
+      if (bounds?.windowState !== want) await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: want } });
+    }
     await s.detach();
     if (state === 'normal') await page.bringToFront();
   } catch { /* window control is best effort */ }
 }
+
 
 /**
  * Facebook shows its posts only in a window that is on screen: in a minimized window the page says
@@ -398,7 +426,7 @@ async function setWindow(page, state) {
  */
 export const ON_SCREEN = new Set(['facebook']);
 export const windowStateFor = (p) => (ON_SCREEN.has(p) ? 'restored' : 'minimized');
-export const ON_SCREEN_NOTE = 'Facebook shows its posts only while the window is on screen, so the window stays open (not minimized) while Facebook is searched: put your other windows over it, but do not minimize it, and leave its search tab showing.';
+export const ON_SCREEN_NOTE = 'Facebook shows its posts only in a window that is not minimized: the window stays out of sight, off the screen, while Facebook is searched; please do not minimize it from the taskbar.';
 // Reddit draws a post's own page (the post and its comments) only in a window on screen: minimized,
 // the page stays empty (a probe after live test 14: 0 comments minimized, 27 and 100 on screen; live
 // test 14 read 0 comments from 13 posts with replies). Its search pages work minimized.
@@ -1503,7 +1531,8 @@ async function searchOne({ browser, page, j, days: windowDays, scrolls, pace, op
     if (!wall && ON_SCREEN.has(j.p) && !opts['no-minimize'] && !windowHeld() && await tabHidden(page)) {
       plat.restores = (plat.restores || 0) + 1;
       if (plat.restores <= ON_SCREEN_RESTORES) {
-        console.log(`  ${SITES[j.p].name}'s tab was hidden (the window minimized, or another tab showing): it is shown again, since ${SITES[j.p].name} loads no posts in a hidden tab. Please leave the window open behind your other windows.`);
+        console.log(minimizeMode ? `  ${SITES[j.p].name}'s tab was hidden (the window minimized, or another tab showing): it is shown again, since ${SITES[j.p].name} loads no posts in a hidden tab. Please leave the window open behind your other windows.`
+          : `  ${SITES[j.p].name}'s tab was hidden (the window minimized, or another tab showing): it is put back out of sight, off the screen, since ${SITES[j.p].name} loads no posts in a hidden tab. Please do not minimize the window.`);
         await windowFor(page, j.p, opts); await wait(pace.load);
       } else {
         j.result.hidden = true; // not counted against the group (see groupYields)
@@ -1513,7 +1542,7 @@ async function searchOne({ browser, page, j, days: windowDays, scrolls, pace, op
     // a group's own name (the feed's title): kept for the form, and a buy-and-sell group is left at once
     if (isFeed(j) && !wall) {
       const name = await evalIn(page, () => document.title.replace(/^\(\d+\+?\)\s*/, '').replace(/\s*[|·-]\s*Facebook\s*$/i, '').trim(), undefined, 5000).catch(() => '');
-      if (name && !/^facebook$/i.test(name)) { j.result.groupName = name; if (SALE.test(name)) { j.result.early = 'a buy-and-sell group'; return 'end'; } }
+      if (name && !/^facebook$/i.test(name)) { j.result.groupName = decodeHtml(name); if (SALE.test(name)) { j.result.early = 'a buy-and-sell group'; return 'end'; } }
     }
     if (wall && (opts['logged-in-only'] || wall === 'skip')) {
       console.log(`  ${SITES[j.p].name} ${wall === 'login' ? 'asks for a login' : wall === 'check' ? 'shows a security check' : 'skipped'}: leaving it out of this run.`);
@@ -1812,7 +1841,7 @@ export async function readComments({ browser, page, p, posts, pace, opts, ui, on
       // (Facebook only: Reddit is read in its old design, which works minimized; a window the user
       // minimizes during Reddit's fallback stays minimized: bringing it back put it over their work in live test 15)
       if (onScreen && ON_SCREEN.has(p) && !windowHeld() && await tabHidden(page) && ++restores <= ON_SCREEN_RESTORES) {
-        console.log(`  ${SITES[p].name}'s tab was hidden (the window minimized, or another tab showing): it is shown again, since ${SITES[p].name} shows no comments in a hidden tab. Please leave the window open behind your other windows.`);
+        console.log(`  ${SITES[p].name}'s tab was hidden (the window minimized, or another tab showing): it is ${minimizeMode ? 'shown again' : 'put back out of sight, off the screen'}, since ${SITES[p].name} shows no comments in a hidden tab. Please do not minimize the window.`);
         await commentsWindow(page, p, opts); await wait(pace.load);
       }
       await openComments(page, p);
@@ -2231,18 +2260,23 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
         // the text must be in the box, and stay there: Reddit can swap its first box for the real
         // editor a moment after the text went in, and the text is gone (live test 16: it showed, then
         // vanished). It is watched for a few seconds and typed again into the box there then (twice at most).
-        const stays = async () => { for (const ms of [900, 1400, 1800]) { await sleep(ms); if (!await has()) return false; } return true; };
+        // gone from the box because the user already posted it (it is on the page now, outside any box):
+        // done, never typed again (live test 17: both Reddit replies were typed a second time after posting)
+        const posted = () => evalIn(replyTab, replyPosted, start, 5000).catch(() => false);
+        let wasPosted = false;
+        const stays = async () => { for (const ms of [900, 1400, 1800]) { await sleep(ms); if (!await has()) { if (await posted()) { wasPosted = true; return true; } return false; } } return true; };
         await type();
         let held = await stays();
         for (let t = 0; !held && t < 2; t++) {
+          if (await posted()) { wasPosted = true; held = true; break; }
           const again = await find();
           if (again?.ok) r = again;
-          if (!await has()) await type();
+          if (!await has() && !await posted()) await type();
           held = await stays();
         }
         missed = !held;
         // TikTok: the text shows, but its Post button must have taken it too; else typed once more
-        if (held) {
+        if (held && !wasPosted) {
           let ready = await evalIn(replyTab, postButtonReady, it.platform, 5000).catch(() => null);
           if (ready === false) {
             const again = await find();
@@ -2426,7 +2460,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
 
   let pub; let itemsObj;
   // the groups that asked questions before joining (this search's and earlier ones), not joined yet
-  const toJoinList = () => (readConfig().facebookGroupsToJoin || []).filter((g) => g && /^https:\/\/(?:www\.)?facebook\.com\//.test(g.url || '')).map((g) => ({ url: g.url, name: g.name || g.url }));
+  const toJoinList = () => (readConfig().facebookGroupsToJoin || []).filter((g) => g && /^https:\/\/(?:www\.)?facebook\.com\//.test(g.url || '')).map((g) => ({ url: g.url, name: decodeHtml(g.name || g.url), why: JOIN_PROBLEM_LABEL[g.why || 'questions'] }));
   function publish() {
     pub = { at: run.at, review: run.review, checkedBy: run.checkedBy, lines: run.lines, report: reportGroups(run.lines), groupsFound: (run.groupsFound || []).map((g) => ({ ...g, label: groupSearchedLabel(g) })), groupsHead: groupsHead(run.groupsFound || []), groupsNote: GROUPS_NOTE, commentsRead: run.commentsRead, commentsFound: run.commentsFound, dropped: run.dropped,
       droppedItems: run.droppedItems, goalText: goalStatus(run)?.text || '', area: run.area || null, toJoin: toJoinList(),
@@ -2462,7 +2496,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
   front ||= old[0];
   if (front) { await setWindow(front, 'normal'); await front.bringToFront().catch(() => {}); }
   const tj = toJoinList();
-  if (tj.length) console.log(`FACEBOOK GROUPS TO JOIN: ${tj.length} group${tj.length === 1 ? '' : 's'} asked questions before joining, so ${tj.length === 1 ? 'it was' : 'they were'} not joined for the user: ${tj.map((g) => g.name).join('; ')}. The results page lists them with a button that opens them all, for the user to join themselves if they like: tell the user.`);
+  if (tj.length) console.log(`FACEBOOK GROUPS TO JOIN: ${tj.length} group${tj.length === 1 ? '' : 's'} had a problem joining (questions to answer, a Join that did not work, a check), so ${tj.length === 1 ? 'it was' : 'they were'} not joined for the user and the search never tries again: ${tj.map((g) => `${g.name} (${g.why})`).join('; ')}. The results page lists them with a button that opens them all, for the user to join themselves if they like: tell the user.`);
   console.log(`Reply desk open in the Social Lead Finder window (${views.includes('reply') ? 'Reply desk' : 'Search results; Leads in comments is one click away at the top'}). It stays open until the user closes it there or closes the window.`);
 
   const onGone = () => finish('closed');
@@ -2981,19 +3015,26 @@ export async function findPublicGroups(page, { keywords = [], profile = {}, area
     const w = await wallFn(page);
     if (w) return { groups: best(), wall: w };
     await humanScroll(page, 3, pace);
-    cards.push(...await evalIn(page, facebookGroupCards).catch(() => []));
+    cards.push(...(await evalIn(page, facebookGroupCards).catch(() => [])).map((c) => ({ ...c, name: decodeHtml(c.name), ...(c.meta ? { meta: decodeHtml(c.meta) } : {}) })));
     if (best().filter((g) => g.members >= MIN_MEMBERS).length >= want) break;
   }
   return { groups: best(), wall: null };
 }
 
-/** What joining gave, kept in config.json: each group's state, and the groups that ask questions (listed on the next form). */
+/**
+ * A group whose joining had any problem is never tried again by the search: it asks questions, Join
+ * did not seem to work, there was no Join button, or Facebook showed a login or a check (then the
+ * groups after it are not tried either). It is listed at the end for the user to join themselves.
+ */
+export const JOIN_PROBLEM = new Set(['questions', 'unknown', 'no-button', 'wall', 'not-tried']);
+export const JOIN_PROBLEM_LABEL = { questions: 'asks questions first', unknown: 'Join may not have worked', 'no-button': 'no Join button showed', wall: 'Facebook showed a login or a check', 'not-tried': 'not tried: Facebook showed a login or a check before it' };
+/** What joining gave, kept in config.json: each group's state, and the groups with a join problem (listed at the end and on the next form). */
 function keepJoins(joined = []) {
   if (!joined.length) return;
   const file = path.join(DIR, 'config.json'); const cur = readJson(file, {});
   const joins = { ...(cur.facebookGroupJoins || {}) };
   for (const j of joined) joins[j.url] = { join: j.join, name: j.name || null, at: j.at || new Date().toISOString() };
-  const asked = [...(cur.facebookGroupsToJoin || []).filter((x) => !joined.some((j) => j.url === x.url)), ...joined.filter((j) => j.join === 'questions').map((j) => ({ url: j.url, name: j.name || null }))];
+  const asked = [...(cur.facebookGroupsToJoin || []).filter((x) => !joined.some((j) => j.url === x.url)), ...joined.filter((j) => JOIN_PROBLEM.has(j.join)).map((j) => ({ url: j.url, name: j.name || null, why: j.join }))];
   writeJson(file, { ...cur, facebookGroupJoins: joins, facebookGroupsToJoin: asked });
 }
 /** The form's answer about the groups that ask questions: unticked ones leave that list (and the groups list). */
@@ -3383,7 +3424,7 @@ async function searchWithFormOnce(opts) {
 
   console.log(`${await windowNote(opts)} It has its own profile (leadfinder/browser-profile); your everyday browser profile is not used.`);
   console.log('It opens on a form: choose there which platforms to search this time (one or several, logged in or not), the keywords and the date window.');
-  console.log(`Platforms you choose that are not logged in get their login page, and you log in yourself. Then the window is minimized (except while Facebook is searched: it shows posts only in a window on screen) and it searches slowly. Waiting up to ${formMinutes} minutes for the form.`);
+  console.log(`Platforms you choose that are not logged in get their login page, and you log in yourself. Then the window is moved out of sight, off the screen (it stays in the taskbar; it comes back by itself when you are needed) and it searches slowly. Waiting up to ${formMinutes} minutes for the form.`);
   let result = null; let skipped = []; let timer; let goal = null; let area = null;
   try {
     // a new search starts in a new window whose only tab is this form
@@ -3531,7 +3572,7 @@ async function searchWithFormOnce(opts) {
         // help group that matched a whole community search ("pc help"), never one matched by a word or two
         const pick = joinOrder(groupsFound.filter((g) => g.joinable !== false)).slice(0, c.joinMax);
         const notClear = groupsFound.filter((g) => g.joinable === false);
-        if (notClear.length) console.log(`Facebook: not joined, as their names are not clearly about this (searched all the same): ${notClear.map((g) => g.name).join('; ')}.`);
+        if (notClear.length) console.log(`Facebook: not joined, as their names are not clearly about this (searched all the same): ${notClear.map((g) => decodeHtml(g.name)).join('; ')}.`);
         // joined at Facebook's turn, when the window is on screen for its search anyway: the window is
         // never brought up just to join (Facebook shows its Join buttons only in a window on screen)
         if (pick.length) {
@@ -3577,11 +3618,14 @@ async function searchWithFormOnce(opts) {
         const pick = toJoinLater; toJoinLater = null;
         state.progress.current = `Facebook: joining ${pick.length} of the new groups, a few minutes apart`;
         console.log(`  Facebook: joining the ${pick.length} most relevant new group${pick.length === 1 ? '' : 's'} first, a few minutes apart:`);
-        const joined = await joinGroups(page, pick, { max: c.joinMax, pace: pace(), wallOf }).catch((e) => { if (!cancelled) console.warn(`  joining stopped: ${e.message.split('\n')[0]}`); return []; });
+        const tried = await joinGroups(page, pick, { max: c.joinMax, pace: pace(), wallOf }).catch((e) => { if (!cancelled) console.warn(`  joining stopped: ${e.message.split('\n')[0]}`); return []; });
+        // the groups not tried after a login or a check: on the list for the user too
+        const stopped = tried.some((jn) => jn.join === 'wall');
+        const joined = [...tried, ...(stopped ? pick.slice(0, c.joinMax).filter((g) => !tried.some((jn) => jn.url === g.url)).map((g) => ({ ...g, join: 'not-tried', at: new Date().toISOString() })) : [])];
         for (const jn of joined) { const g = groupsFound.find((x) => x.url === jn.url); if (g) g.join = jn.join; }
         keepJoins(joined);
-        const asked = joined.filter((jn) => jn.join === 'questions');
-        if (asked.length) console.log(`  Facebook groups that ask questions before joining (not answered; the results page lists them for the user to join together at the end, if they like; still searched): ${asked.map((jn) => jn.name).join('; ')}.`);
+        const asked = joined.filter((jn) => JOIN_PROBLEM.has(jn.join));
+        if (asked.length) console.log(`  Facebook groups not joined, with a problem (never tried again by the search; the results page lists them for the user to join together at the end, if they like; still searched): ${asked.map((jn) => `${jn.name} (${JOIN_PROBLEM_LABEL[jn.join]})`).join('; ')}.`);
         state.progress.current = null;
       },
       async wall(p, kind, page) {
@@ -3947,6 +3991,18 @@ async function status(opts) {
   browser.disconnect();
 }
 
+/** `show`: brings the search window back on screen (it searches out of sight). */
+async function showWindow(opts) {
+  const state = readJson(STATE, null);
+  if (!(state?.port && await devtoolsUp(state.port))) return console.log('No search window is open.');
+  const { browser, page } = await openWindow(opts, { quiet: true });
+  const tabs = await browser.pages();
+  const form = tabs.find((t) => /^http:\/\/127\.0\.0\.1:\d+\//.test(t.url())) || page;
+  await setWindow(form, 'normal'); await form.bringToFront().catch(() => {});
+  browser.disconnect();
+  console.log('The window is on screen. The search goes on; it moves the window out of sight again at its next step.');
+}
+
 async function close(opts) {
   const state = readJson(STATE, null);
   if (state?.port && await devtoolsUp(state.port)) { const { browser } = await openWindow(opts, { quiet: true }); await browser.close().catch(() => {}); }
@@ -3971,6 +4027,7 @@ function plan(opts) {
 
 async function main() {
   const { pos, opts } = parseArgs(process.argv.slice(2));
+  minimizeMode = !!opts.minimize; // the old way: minimized while searching (see setWindow)
   const cmd = pos[0];
   // the local Llama is the AI agent: it checks every search's posts and leads before the pages open
   if (cmd === 'search' && agentIsLlama(opts) && !opts['review-first']) { opts['review-first'] = true; opts._llamaReview = true; }
@@ -3983,6 +4040,7 @@ async function main() {
   else if (cmd === 'login') await login(opts);
   else if (cmd === 'status') await status(opts);
   else if (cmd === 'close') await close(opts);
+  else if (cmd === 'show') await showWindow(opts);
   else { console.error('Use: collect-browser.js plan | check | search | report | comments | quora-pages | login | status | close'); process.exitCode = 2; }
 }
 
