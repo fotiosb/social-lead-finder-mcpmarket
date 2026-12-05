@@ -15,6 +15,6 @@
   "devDependencies": {
     "puppeteer-core": "^24.0.0"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE.md",
   "author": "Fotios Basagiannis"
 }

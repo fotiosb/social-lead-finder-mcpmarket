@@ -15,7 +15,7 @@ on your own computer**.
 ![Tests](https://img.shields.io/badge/tests-272%20passing-2ea44f)
 ![AI](https://img.shields.io/badge/AI-your%20agent%20or%20free%20local%20Llama-8a63d2)
 ![No auto-posting](https://img.shields.io/badge/posting-always%20by%20you-e5534b)
-![License](https://img.shields.io/badge/license-commercial-lightgrey)
+[![License](https://img.shields.io/badge/license-commercial-lightgrey)](LICENSE.md)
 
 <img src="docs/screenshots/results.png" alt="Search results: posts found on Facebook and Reddit, ticked for replies" width="880">
 
@@ -483,4 +483,5 @@ those lines: it reads slowly, never posts by itself, and asks you to answer, not
 
 Commercial. The skill is licensed to MCP Market buyers for their own use under MCP Market's buyer
 terms; do not resell or redistribute it. The source is public so you can see exactly what it does
-before you run it. © Fotios Basagiannis.
+before you run it; reading it grants no right to use it. See [LICENSE.md](LICENSE.md).
+© Fotios Basagiannis. All rights reserved.
