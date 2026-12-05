@@ -96,6 +96,11 @@ const api = (p, body) => fetch(p + '?t=' + T, body ? { method: 'POST', headers: 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $ = (s) => document.querySelector(s);
 const app = $('#app'); const foot = $('#foot');
+// the fixed footer grows with its text: keep the page's bottom clear of it, however tall it gets
+const clearFoot = () => { const h = foot.hidden ? 0 : foot.offsetHeight; app.style.paddingBottom = Math.max(120, h + 32) + 'px'; document.documentElement.style.scrollPaddingBottom = (h + 16) + 'px'; };
+if (window.ResizeObserver) new ResizeObserver(clearFoot).observe(foot);
+new MutationObserver(clearFoot).observe(foot, { attributes: true, childList: true, subtree: true, characterData: true });
+window.addEventListener('resize', clearFoot);
 let S = null; let view = null; let draft = null; let lost = 0;
 
 function viewOf(s) { return s.phase === 'checking' || s.phase === 'choose' ? 'choose' : s.phase; }
@@ -454,7 +459,7 @@ function sync() {
         + (draft.widen === 'auto' ? 'It looks further back in time by itself when few posts turn up.' : 'It asks you before looking further back in time.')
       : S1('search ') + esc(ps.map((p) => p.name).join(', ')) + ' for ' + per + ' post' + (per === 1 ? '' : 's') + ' each: about ' + first + ' min, longer if results are sparse (a platform stops after ' + esc(idleText(ps)) + ' without a new one).')
     + (gfind ? ' First it finds ' + gfind + ' new public Facebook group' + (gfind === 1 ? '' : 's') + ' on your subject to search as well' + (draft.joinGroups ? ', and joins up to ' + Math.min(gfind, Number(draft.joinMax) || 3) + ' of them whose names are clearly about it, a few minutes apart.' : '.') : '')
-    + ' The window is then moved out of sight, off the screen, while it searches (it stays in the taskbar; please do not minimize it, as Facebook and Reddit show nothing in a minimized window). It comes back by itself when you are needed, and your AI agent can bring it back any time.' + (web.length ? ' Web search from now on: ' + esc(web.join(', ')) + '.' : '');
+    + ' The window is then minimized while it searches: restore it from the taskbar any time to watch. While Facebook, LinkedIn or X is searched it is moved completely off the screen instead (they show nothing in a minimized window), and minimized again after. It comes back by itself when you are needed.' + (web.length ? ' Web search from now on: ' + esc(web.join(', ')) + '.' : '');
 }
 // the groups that asked questions when they were to be joined: kept searched (or not), marked as joined by the user
 function renderToJoin() {
@@ -604,7 +609,7 @@ function renderRun() {
   if (dlg().open) dlg().close(); // the search has started: no popup over it
   foot.hidden = !['login', 'search', 'wall'].includes(S.phase);
   if (!foot.hidden) {
-    $('#sum').textContent = S.phase === 'login' ? 'Waiting for your logins.' : onScreen() ? 'Searching ' + (screenNote() ? '' : 'Facebook ') + 'out of sight: please do not minimize this window; you can keep working.' : 'Searching out of sight (the window is off the screen); you can keep working.';
+    $('#sum').textContent = S.phase === 'login' ? 'Waiting for your logins.' : onScreen() ? 'Searching ' + (screenNote() ? '' : 'Facebook ') + 'out of sight, off the screen; you can keep working.' : 'Searching (the window is minimized); you can keep working.';
     if (!$('#cancel')) { $('#fbtns').innerHTML = '<button id="cancel">Stop</button>'; $('#cancel').addEventListener('click', () => { if (confirm('Stop the search now? The search tabs close and this page shows your search options again, so you can change them and start a new search.')) api('/action', { type: 'cancel' }); }); }
   }
   let h = '';
@@ -618,7 +623,7 @@ function renderRun() {
     const said = (st) => ({ waiting: 'waiting', searching: 'searching…', target: 'done: reached the number wanted', idle: (target ? 'stopped' : 'moved on') + ': no new post for ' + (st.idle || g.idleMinutes) + ' min', end: 'done: all its searches done', stopped: 'stopped', skipped: 'skipped', comments: 'reading comments…', time: 'stopped: time limit', reserve: 'stopped searching to read comments before the time limit', share: 'moved on: its share of the time is used' })[st.status] || st.status;
     // the question about a wider date window (rounds 2 on, "ask me first"): an object, never the round-1 setting
     const w = S.widen && typeof S.widen === 'object' && S.widen.days ? S.widen : null;
-    h = '<h1>Searching…' + (S.goal ? ' round ' + S.goal.round : '') + '</h1><p class="muted">' + (screenNote() ? esc(screenNote()) : onScreen() ? 'Facebook is being searched, out of sight: it shows posts only in a window that is not minimized, so please do not minimize this window from the taskbar.' : 'The window searches out of sight, off the screen, and browses slowly, like a person. You can keep working; it comes back by itself when you are needed.') + '</p>'
+    h = '<h1>Searching…' + (S.goal ? ' round ' + S.goal.round : '') + '</h1><p class="muted">' + (screenNote() ? esc(screenNote()) : onScreen() ? 'Facebook is being searched with the window off the screen: it shows posts only in a window that is not minimized. The window is minimized again after Facebook.' : 'The window is minimized while it searches and browses slowly, like a person. You can keep working; restore it from the taskbar to watch, and it comes back by itself when you are needed.') + '</p>'
       + (S.goal ? '<section class="card"><p><b>Lead goal: ' + S.goal.kept + ' of ' + S.goal.target + ' leads</b>' + (S.review === 'agent' ? ' kept after your AI agent&#39;s check' : '') + (S.goal.round > 1 ? ' before this round. This round does the searches not done yet first, skipping every post already found' + (S.goal.days ? '; posts from the last ' + S.goal.days + ' days' : '') + '.' : ' so far (your AI agent checks them after this round).')
         + (S.goal.until ? ' The search stops at ' + new Date(S.goal.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' at the latest.' : '') + '</p></section>' : '')
       + (w ? '<section class="card widenq"><h2>Look further back in time?</h2><p>' + (w.nothingLeft ? 'Everything has been searched in the last ' + w.from + ' days. ' : '')

@@ -26,7 +26,7 @@ comma are tolerated, but plain JSON is best. Always copy the `requestId` you wer
 | `LLAMA NOT READY` | Only with Llama as the AI: Ollama can't be reached. `node scripts/llama-setup.js status`; with the user's OK to download, `install --yes`; then `report --agent llama`. |
 | `YOU REPLIED BEFORE` (in a post or lead line) | The user answered it in an earlier search. It is marked so on the pages and not counted for the lead goal: keep it unless it is no real lead; don't draft for it unless the user selects it. |
 | `FACEBOOK GROUPS TO JOIN` | Groups whose joining had a problem (questions to answer, a Join that did not work, a check) were not joined, and the search never tries them again (never answer their questions). Tell the user in one line: the Search results page lists them with their reasons and a button that opens them all, to join themselves if they like. |
-| The user wants to see the search window | It searches out of sight, off the screen. Run `node scripts/collect-browser.js show` to bring it back; the search moves it away again at its next step. |
+| The user wants to see the search window | It is minimized while it searches (restoring it from the taskbar shows it), or off the screen while Facebook, LinkedIn or X is searched. Run `node scripts/collect-browser.js show` to bring it back; the search may move it away again at its next step. |
 | `Done:` with no `REVIEW NEEDED` | The pages are open in the window; tell the user in a short summary. |
 
 Never: press Post, Send, Reply or Join on any platform yourself; type passwords; solve CAPTCHAs;

@@ -177,13 +177,14 @@ form** in the Social Lead Finder window, so the user decides each time what runs
      themselves** (the tool never sees passwords). The form notices each login by itself;
    - logins they make in that window stay saved there, so each platform needs logging in only
      once (Chrome doesn't let tools use their everyday profile, so those logins don't carry over);
-   - then the window is moved out of sight, off the screen, at its normal size (it stays in the
-     taskbar). It is never minimized while it searches: Facebook and Reddit show nothing in a
-     minimized window, and a window off the screen is drawn as on screen, so Facebook is searched
-     and its groups joined without the window ever coming up. It comes back by itself when the user
-     is needed (a login, a check, a question on the form, the results and the reply desk);
-     `node scripts/collect-browser.js show` brings it back when the user asks to look (the next
-     step moves it away again; `--minimize` on `search` minimizes instead, the old way). Reddit's
+   - then the window is minimized (it stays in the taskbar, and the user can restore it in full
+     view any time). Only where a page must be drawn is it moved completely off the screen instead,
+     at its normal size, and minimized again right after: Facebook's search and its group joining,
+     LinkedIn's and X's searches (their pages load more results only when drawn), and the post pages
+     read on screen. So it never comes up in front of the user for those. It comes back by itself when
+     the user is needed (a login, a check, a question on the form, the results and the reply desk);
+     `node scripts/collect-browser.js show` brings it back when the user asks to look. A new window
+     always opens in full view (`--minimize` on `search` minimizes always, the old way). Reddit's
      comments are read in Reddit's old design (old.reddit.com); it browses slowly, like a person (the form shows the
      estimated time), and it only reads: it never posts or messages. Each platform is searched,
      keyword after keyword, until it has the number of posts wanted, or until no new post has
@@ -386,7 +387,7 @@ can be searched without joining**. On the form:
   or the next search). With "Join the most relevant ones for me" ticked on the form (the default,
   up to 3 a search, 5 at most), the most relevant new groups whose names are clearly about the
   subject (they name what is promoted, or they are help groups matching a whole community search)
-  are joined at Facebook's turn, out of sight like the search (the window is never brought up to
+  are joined at Facebook's turn, off the screen like its search (the window is never brought up to
   join), one at a time, minutes apart at random (the result is awaited up to 15 seconds and
   read again after a reload; "may not have worked" when the page still shows Join); a group whose joining has any problem is not joined and never tried again by the search: its Join
   opens questions, rules or a form (the dialog is closed unanswered), Join did not seem to work, no

@@ -19,15 +19,24 @@ const exe = ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Progra
   '/usr/bin/google-chrome', '/usr/bin/chromium'].find((p) => fs.existsSync(p));
 const src = fs.readFileSync(path.join(SCRIPTS, 'collect-browser.js'), 'utf8');
 
-test('window: out of sight (off the screen, normal size) while searching; never minimized, so never brought up', () => {
+test('window: off the screen (normal size) only where a page must be drawn; minimized otherwise', () => {
   assert.equal(cb.isAway({ windowState: 'normal', left: cb.AWAY.left, top: 0 }), true);
   assert.equal(cb.isAway({ windowState: 'normal', left: 100, top: 40 }), false);
   assert.equal(cb.isAway({ windowState: 'minimized', left: cb.AWAY.left }), false, 'a minimized window is hidden from its pages');
-  // the search's states ('minimized', and 'restored' for Facebook) both mean out of sight, unless --minimize
-  assert.match(src, /if \(!minimizeMode && \(state === 'minimized' \|\| state === 'restored'\)\)/);
+  // 'restored' (a page that must be drawn: Facebook, LinkedIn, X) means off the screen; 'minimized' minimizes
+  assert.match(src, /if \(!minimizeMode && state === 'restored'\)/);
   assert.match(src, /minimizeMode = !!opts\.minimize/);
-  // the user's view comes back where it was
-  assert.match(src, /state === 'normal' && \(isAway\(bounds\) \|\| bounds\.windowState === 'minimized'\)/);
+  // always minimized from off the screen (un-minimizing it for a drawn page never shows it); a watcher
+  // brings it in view when the user restores it from the taskbar (live test 18)
+  assert.match(src, /await set\(\{ windowState: 'normal', \.\.\.AWAY \}\);\n\s+\}\n\s+await set\(\{ windowState: 'minimized' \}\)/);
+  assert.match(src, /windowWatch\.expected === 'minimized' \|\| gotFocus/);
+  assert.equal(typeof cb.windowWatch, 'object');
+  // a new window is put in full view (Chrome reopened one at the left edge, almost all hidden: live test 18)
+  assert.match(src, /if \(launched\) await setWindow\(page, 'normal'\)/);
+  const scr = { left: 0, top: 0, width: 1920, height: 1040 };
+  assert.equal(cb.inView({ left: -1405, top: 0, width: 1435, height: 1080 }, scr), false);
+  assert.deepEqual(cb.fitView({ left: -1405, top: 0, width: 1435, height: 1080 }, scr), { left: 0, top: 0, width: 1435, height: 1040 });
+  assert.equal(cb.inView({ left: 80, top: 0, width: 1435, height: 1040 }, scr), true);
   assert.match(cb.ON_SCREEN_NOTE, /not minimized/);
   assert.doesNotMatch(cb.ON_SCREEN_NOTE, /behind your other windows/);
   // the agent can bring it back for the user

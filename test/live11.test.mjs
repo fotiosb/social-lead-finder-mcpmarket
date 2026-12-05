@@ -18,9 +18,9 @@ const desk = await import(pathToFileURL(path.join(SCRIPTS, 'desk.js')).href);
 const G = (id) => `https://www.facebook.com/groups/${id}/`;
 const DAY = 86400000;
 
-test('facebook is searched with the window on screen (not minimized); every other platform minimized', () => {
-  assert.equal(cb.windowStateFor('facebook'), 'restored');
-  for (const p of ['quora', 'tiktok', 'reddit', 'x', 'instagram', 'linkedin']) assert.equal(cb.windowStateFor(p), 'minimized');
+test('facebook (and LinkedIn and X since live test 18) are searched with the window drawn (not minimized); every other platform minimized', () => {
+  for (const p of ['facebook', 'linkedin', 'x']) assert.equal(cb.windowStateFor(p), 'restored');
+  for (const p of ['quora', 'tiktok', 'reddit', 'instagram']) assert.equal(cb.windowStateFor(p), 'minimized');
   assert.match(cb.ON_SCREEN_NOTE, /not minimized/);
   assert.ok(cb.ON_SCREEN_RESTORES >= 1);
 });

@@ -211,7 +211,13 @@ async function humanScroll(page, times, pace) {
     const steps = 3 + Math.floor(Math.random() * 3);
     const dy = Math.round((300 + Math.random() * 500) / steps);
     for (let k = 0; k < steps; k++) {
-      await evalIn(page, (y) => window.scrollBy(0, y), dy);
+      // a page whose results scroll inside a panel (LinkedIn's since late 2026: the page itself does not
+      // scroll, its <main> does) is scrolled in that panel
+      await evalIn(page, (y) => {
+        const se = document.scrollingElement || document.documentElement;
+        const box = se.scrollHeight <= se.clientHeight + 50 ? [...document.querySelectorAll('main, [role="main"]')].find((e) => e.scrollHeight > e.clientHeight + 50 && /auto|scroll/.test(getComputedStyle(e).overflowY)) : null;
+        if (box) box.scrollBy(0, y); else window.scrollBy(0, y);
+      }, dy);
       await sleep(60 + Math.random() * 140);
     }
     await wait(pace.scroll);
@@ -371,49 +377,140 @@ async function openWindow(opts, { quiet = false, fresh = false } = {}) {
   const page = pages.find((p) => p.url() === 'about:blank') || pages[0] || await browser.newPage();
   // a new window has exactly one tab (anything Chrome brings back by itself is closed)
   if (launched) for (const t of pages) if (t !== page) await t.close().catch(() => {});
+  // Chrome opens a window where the last one was: one closed off the screen came back almost all
+  // hidden at the left edge (live test 18), so a new window is put in full view first
+  if (launched) await setWindow(page, 'normal');
   if (note && !quiet) console.log(note);
   return { browser, page };
 }
 
 /**
- * The window while it searches is kept out of sight: at its normal size, moved off the screen (it
- * stays in the taskbar). A page in such a window is drawn as on screen (with the background flags:
- * Facebook shows its posts, Reddit its comments, a click on Join works), while a minimized window is
- * hidden from its pages. So the window is never minimized and never brought up for Facebook or for
- * joining its groups (live test 17: the user saw the minimized window come up for both). Asked for
- * 'minimized' or 'restored' (the search's two states), it goes out of sight; 'normal' brings it back
- * where it was, in front, for the user (the form, a login, a check, the reply desk). With
- * --minimize the window is minimized instead, as before (Facebook then needs it on screen).
+ * The window while it searches is minimized, where it stays in the taskbar. Only where a page must
+ * be drawn ('restored': Facebook's search and its group joining, LinkedIn's and X's searches, the post
+ * pages read on screen) is it moved completely off the screen instead, at its normal size: a page
+ * there is drawn as on screen (with the background flags), while a minimized window is hidden from its
+ * pages; so it is never brought up in front of the user for that (live test 17). 'normal' brings it
+ * back where the user last saw it, in full view on the screen (the form, a login, a check, the desk).
+ *
+ * Chrome cannot move a minimized window: un-minimizing puts it back where it was before (live test
+ * 18: minimized from the screen, it came back on the screen for LinkedIn's search). So the search
+ * always minimizes it from off the screen, and it comes back off the screen, never in front of the
+ * user. When the user restores it from the taskbar it then comes back off the screen too: a watcher
+ * (every 2 seconds) sees that, or the window getting the focus while it is off the screen, and puts it
+ * in full view; the search then leaves it where the user has it until they minimize it again.
+ * --minimize: the old way (minimized always; Facebook then needs the window on screen).
  */
 export const AWAY = { left: -31000, top: 0 };
 export const isAway = (b) => !!b && b.windowState === 'normal' && Number(b.left) <= -20000;
 let minimizeMode = false; // --minimize
-/** Where the window was on screen (kept in browser.json for the next command), or null. */
+/** Whether bounds lie fully on a screen of availWidth x availHeight (a few pixels of frame allowed). */
+export const inView = (b, scr) => !!b && !!scr && Number(b.left) >= (scr.left || 0) - 10 && Number(b.top) >= (scr.top || 0) - 10
+  && Number(b.left) + Number(b.width) <= (scr.left || 0) + scr.width + 10 && Number(b.top) + Number(b.height) <= (scr.top || 0) + scr.height + 10;
+/** Bounds moved and shrunk to fit the screen (the user's size kept where it fits). */
+export function fitView(b, scr) {
+  const width = Math.min(Math.max(Number(b?.width) || 1200, 600), scr.width); const height = Math.min(Math.max(Number(b?.height) || 900, 400), scr.height);
+  const left = Math.min(Math.max(Number(b?.left) || 0, scr.left || 0), (scr.left || 0) + scr.width - width);
+  const top = Math.min(Math.max(Number(b?.top) || 0, scr.top || 0), (scr.top || 0) + scr.height - height);
+  return { left: Math.round(left), top: Math.round(top), width: Math.round(width), height: Math.round(height) };
+}
+const screenOf = (page) => evalIn(page, () => ({ left: screen.availLeft || 0, top: screen.availTop || 0, width: screen.availWidth, height: screen.availHeight }), undefined, 4000).catch(() => null);
+/** Where the window was in view (kept in browser.json for the next command), or null. */
 const onScreenBounds = () => readJson(STATE, {}).onScreen || null;
-const keepOnScreen = (b) => { if (!b || isAway(b) || b.windowState === 'minimized') return; const st = readJson(STATE, null); if (st) writeJson(STATE, { ...st, onScreen: { left: b.left, top: b.top, width: b.width, height: b.height, maximized: b.windowState === 'maximized' } }); };
+const keepOnScreen = (b, scr) => { if (!b || isAway(b) || b.windowState === 'minimized' || (scr && b.windowState === 'normal' && !inView(b, scr))) return; const st = readJson(STATE, null); if (st) writeJson(STATE, { ...st, onScreen: { left: b.left, top: b.top, width: b.width, height: b.height, maximized: b.windowState === 'maximized' } }); };
+/** What the search last asked of the window, and whether the user has brought it up to watch. */
+export const windowWatch = { expected: null, userViewing: false, timer: null, focused: null };
+/** The user's own view of the window: in view and not minimized (while they watch, the search leaves it). */
+const userHasIt = (b, scr) => windowWatch.userViewing && b.windowState !== 'minimized' && !isAway(b) && (!scr || b.windowState !== 'normal' || inView(b, scr));
+async function boundsOf(page) {
+  const s = await page.createCDPSession();
+  const { windowId, bounds } = await s.send('Browser.getWindowForTarget');
+  return { s, windowId, bounds, set: (bb) => s.send('Browser.setWindowBounds', { windowId, bounds: bb }) };
+}
+async function toViewWith(set, bounds, scr) {
+  const o = onScreenBounds();
+  const fit = scr ? fitView(o && o.width ? o : { left: 80, top: 40, width: bounds.width, height: bounds.height }, scr) : { left: 80, top: 40 };
+  await set({ windowState: 'normal', ...fit });
+  if (o?.maximized) await set({ windowState: 'maximized' });
+}
 export async function setWindow(page, state) {
+  windowWatch.moving = (windowWatch.moving || 0) + 1; // the watcher waits while the search moves the window
   try {
-    const s = await page.createCDPSession();
-    const { windowId, bounds } = await s.send('Browser.getWindowForTarget');
-    if (!minimizeMode && (state === 'minimized' || state === 'restored')) {
-      // out of sight: never minimized, so never "restored" later
-      if (!isAway(bounds)) {
-        keepOnScreen(bounds);
-        if (bounds.windowState === 'maximized' || bounds.windowState === 'fullscreen') await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
-        await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal', ...AWAY } });
+    const { s, bounds, set } = await boundsOf(page);
+    const scr = await screenOf(page);
+    if (!minimizeMode) startWindowWatch(page);
+    if (state === 'normal') windowWatch.userViewing = false;
+    if (state !== 'normal' && userHasIt(bounds, scr)) { await s.detach(); windowWatch.expected = state; return; } // the user is watching it
+    windowWatch.expected = state;
+    if (!minimizeMode && state === 'restored') {
+      // drawn but out of sight: completely off the screen, never in front of the user
+      if (bounds.windowState === 'minimized') {
+        await set({ windowState: 'normal' }); // back where it was minimized from: off the screen
+        const now = (await s.send('Browser.getWindowForTarget')).bounds;
+        if (!isAway(now)) await set({ windowState: 'normal', ...AWAY });
+      } else if (!isAway(bounds)) {
+        keepOnScreen(bounds, scr);
+        if (bounds.windowState === 'maximized' || bounds.windowState === 'fullscreen') await set({ windowState: 'normal' });
+        await set({ windowState: 'normal', ...AWAY });
       }
-    } else if (state === 'normal' && (isAway(bounds) || bounds.windowState === 'minimized')) {
-      const o = onScreenBounds() || { left: 80, top: 40 };
-      await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal', left: o.left, top: o.top, ...(o.width ? { width: o.width, height: o.height } : {}) } });
-      if (o.maximized) await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'maximized' } });
-    } else {
-      const want = state === 'restored' ? 'normal' : state;
-      if (want === 'minimized') keepOnScreen(bounds);
-      if (bounds?.windowState !== want) await s.send('Browser.setWindowBounds', { windowId, bounds: { windowState: want } });
-    }
+    } else if (state === 'minimized') {
+      if (bounds.windowState !== 'minimized') {
+        keepOnScreen(bounds, scr);
+        if (!minimizeMode && !isAway(bounds)) {
+          // minimized from off the screen, so that un-minimizing it later (for a page that must be drawn) never shows it
+          if (bounds.windowState === 'maximized' || bounds.windowState === 'fullscreen') await set({ windowState: 'normal' });
+          await set({ windowState: 'normal', ...AWAY });
+        }
+        await set({ windowState: 'minimized' });
+      }
+    } else if (state === 'normal') {
+      if (isAway(bounds) || bounds.windowState === 'minimized' || (scr && bounds.windowState === 'normal' && !inView(bounds, scr))) {
+        if (bounds.windowState === 'minimized') await set({ windowState: 'normal' });
+        await toViewWith(set, bounds, scr);
+      }
+    } else if (bounds?.windowState !== 'normal') await set({ windowState: 'normal' });
     await s.detach();
     if (state === 'normal') await page.bringToFront();
-  } catch { /* window control is best effort */ }
+  } catch { /* window control is best effort */ } finally { windowWatch.moving -= 1; windowWatch.movedAt = Date.now(); }
+}
+/**
+ * Every 2 seconds while the search runs: a window the user restored from the taskbar comes back off the
+ * screen (where it was minimized from), and a click on its taskbar button while it is off the screen
+ * gives it the focus without showing it; either way it is put in full view and left there for them.
+ * When they minimize it again, the search takes it back.
+ */
+function startWindowWatch(page) {
+  if (windowWatch.timer) return;
+  const browser = page.browser();
+  // the search's own tab switches (bringToFront) can give the window the focus: those are not the user
+  const proto = Object.getPrototypeOf(page);
+  if (proto && !proto.__lfFront && typeof proto.bringToFront === 'function') {
+    const orig = proto.bringToFront;
+    proto.bringToFront = function (...a) { windowWatch.ownAt = Date.now(); return orig.apply(this, a); };
+    proto.__lfFront = true;
+  }
+  windowWatch.timer = setInterval(async () => {
+    if (windowWatch.busy || windowWatch.moving > 0 || Date.now() - (windowWatch.movedAt || 0) < 1500) return;
+    windowWatch.busy = true;
+    try {
+      const tab = (await browser.pages()).find((t) => !t.isClosed());
+      if (!tab) return;
+      const { s, bounds, set } = await boundsOf(tab);
+      const visible = (await browser.pages()).find((t) => !t.isClosed() && /^https?:/.test(t.url())) || tab;
+      const focused = await evalIn(visible, () => document.hasFocus(), undefined, 3000).catch(() => false);
+      const gotFocus = focused && windowWatch.focused === false && Date.now() - (windowWatch.ownAt || 0) > 6000;
+      windowWatch.focused = focused;
+      if (windowWatch.userViewing && bounds.windowState === 'minimized') windowWatch.userViewing = false; // they put it away again
+      else if (!windowWatch.userViewing && isAway(bounds) && (windowWatch.expected === 'minimized' || gotFocus)) {
+        const scr = await screenOf(visible);
+        await toViewWith(set, bounds, scr);
+        windowWatch.userViewing = true;
+        await visible.bringToFront().catch(() => {});
+      }
+      await s.detach().catch(() => {});
+    } catch { /* the window is closing */ } finally { windowWatch.busy = false; }
+  }, 2000);
+  windowWatch.timer.unref?.();
+  browser.once('disconnected', () => { clearInterval(windowWatch.timer); windowWatch.timer = null; });
 }
 
 
@@ -424,16 +521,19 @@ export async function setWindow(page, state) {
  * its normal size (it may sit behind the user's other windows); every other platform works
  * minimized. Nothing about the page is faked: the window is simply not minimized.
  */
-export const ON_SCREEN = new Set(['facebook']);
+// LinkedIn and X too since their late-2026 pages: they load more results only in a drawn page (live
+// test 18, minimized: LinkedIn 8 posts and X 6, where off the screen gave 20 and 10)
+export const ON_SCREEN = new Set(['facebook', 'linkedin', 'x']);
 export const windowStateFor = (p) => (ON_SCREEN.has(p) ? 'restored' : 'minimized');
-export const ON_SCREEN_NOTE = 'Facebook shows its posts only in a window that is not minimized: the window stays out of sight, off the screen, while Facebook is searched; please do not minimize it from the taskbar.';
+export const ON_SCREEN_NOTE = 'Facebook shows its posts only in a window that is not minimized: while Facebook is searched the window is moved completely off the screen (out of sight), and minimized again after.';
+export const onScreenNote = (name) => ON_SCREEN_NOTE.replace(/Facebook/g, name);
 // Reddit draws a post's own page (the post and its comments) only in a window on screen: minimized,
 // the page stays empty (a probe after live test 14: 0 comments minimized, 27 and 100 on screen; live
 // test 14 read 0 comments from 13 posts with replies). Its search pages work minimized.
-export const ON_SCREEN_COMMENTS = new Set(['facebook', 'reddit']);
+export const ON_SCREEN_COMMENTS = new Set(['facebook', 'reddit', 'linkedin', 'x']);
 // in the drafts brief, for a Reddit post whose own text was not read (live test 14: the 5 Reddit drafts answered the titles alone)
 export const TITLE_ONLY_NOTE = 'Only the title of this post was read, not its text: answer what the title asks in general terms, without assuming details, and the user checks the post before posting.';
-export const COMMENTS_ON_SCREEN_NOTE = (name) => `${name} shows a post's comments only while the window is on screen, so the window stays open (not minimized) while they are read: put your other windows over it, but do not minimize it.`;
+export const COMMENTS_ON_SCREEN_NOTE = (name) => `${name} shows a post's comments only while the window is on screen, so the window is moved completely off the screen while they are read (out of sight), and minimized again after.`;
 /** The window for searching platform `p` (the search tab showing): see ON_SCREEN. */
 // a question for the user on the form tab (a wider date window): the window stays shown on that tab
 // until they answer, or for WIDEN_SHOW_MS at most; meanwhile the search does not minimize it
@@ -756,7 +856,37 @@ export function tweetsFromJson(json) {
   return out;
 }
 
+/**
+ * LinkedIn's search page from late 2026 (server-built, "SDUI") shows no post id or link in the page:
+ * each card has a key (componentkey "update-card-focus<key>FeedType_..."), and the page's own data
+ * (the search page itself, then each "pagination" answer while scrolling) pairs that key with the
+ * post's id ("TranslationState-null<key>", then "reactionState-urn:li:activity:N", or ugcPost or share
+ * for some posts). Returns [{liKey, liUrn}].
+ */
+export function linkedInIdsFromText(text) {
+  const out = []; const seen = new Set();
+  const add = (key, urn) => { if (!seen.has(key)) { seen.add(key); out.push({ liKey: key, liUrn: urn }); } };
+  const s = String(text);
+  for (const m of s.matchAll(/TranslationState-null([A-Za-z0-9_-]{20,}?)\\?"[\s\S]{0,300}?reactionState-(urn:li:(?:activity|ugcPost|share):\d+)/g)) add(m[1], m[2]);
+  for (const m of s.matchAll(/feedControlMenu([A-Za-z0-9_-]+?)FeedType_[A-Z_]+[\s\S]{0,400}?activityUrn\\?":\{\\?"activityId\\?":\\?"(\d+)/g)) add(m[1], 'urn:li:activity:' + m[2]);
+  return out;
+}
+/** LinkedIn ids carry their time: the first 41 bits count milliseconds since 1970. */
+export function linkedInTime(id) { try { return new Date(Number(BigInt(id) >> 22n)).toISOString(); } catch { return null; } }
+/** The new design's cards get their links from the page data (cards with no id yet wait for the next read). */
+export function linkedInLinks(dom, captured) {
+  const ids = new Map(captured.filter((c) => c?.liKey).map((c) => [c.liKey, c.liUrn]));
+  return dom.map((d) => {
+    if (d.url || !d.liKey) return d;
+    const urn = ids.get(d.liKey);
+    if (!urn) return null;
+    const { liKey, ...rest } = d;
+    return { ...rest, url: `https://www.linkedin.com/feed/update/${urn}/`, postedAt: linkedInTime(urn.split(':').pop()) || d.postedAt };
+  }).filter(Boolean);
+}
+
 const CAPTURE = {
+  linkedin: [/linkedin\.com\/(search\/results\/content\/|flagship-web\/rsc-action\/actions\/pagination)/, linkedInIdsFromText, 'text'],
   facebook: [/\/api\/graphql\/?(\?|$)/, (j) => facebookFromJson(j)],
   tiktok: [/\/api\/search\/(item|general)\/full\//, tiktokFromJson],
   x: [/\/graphql\/[^/]+\/SearchTimeline/, tweetsFromJson],
@@ -787,7 +917,7 @@ function capture(page, spec) {
   const [re, parse] = spec;
   const onResponse = async (r) => {
     if (!re.test(r.url())) return;
-    try { items.push(...parse(jsonOf(await r.text()))); } catch { /* not JSON, or not ours */ }
+    try { const t = await r.text(); items.push(...parse(spec[2] === 'text' ? t : jsonOf(t))); } catch { /* not JSON, or not ours */ }
   };
   page.on('response', onResponse);
   return { items, stop: () => page.off('response', onResponse) };
@@ -891,21 +1021,34 @@ export function extractReddit() {
 }
 
 export function extractX() {
+  // X's page from late 2026 has no data-testid marks and no <time>: each post is an <article> inside a
+  // link box (data-href="/user/status/id"), its text in a [lang] block, its replies in the Reply button's
+  // label; the post's id carries its time (X ids count milliseconds since 2010-11-04). The older page's
+  // marks are still read first.
   const out = []; const seen = new Set();
+  const when = (id) => { try { return new Date(Number(BigInt(id) >> 22n) + 1288834974657).toISOString(); } catch { return null; } };
   for (const art of document.querySelectorAll('article')) {
-    const links = [...art.querySelectorAll('a[href*="/status/"]')];
-    const link = links.find((a) => a.querySelector('time')) || links[0];
-    if (!link) continue;
-    const m = new URL(link.getAttribute('href'), location.href).pathname.match(/^\/([^/]+)\/status\/(\d+)/);
+    if (art.parentElement && art.parentElement.closest('article')) continue; // a post quoted inside another
+    const box = art.closest('[data-href*="/status/"]');
+    const links = [...art.querySelectorAll('a[href*="/status/"]')].filter((a) => !/\/(analytics|photo|video|quotes|retweets|likes)\b/.test(a.getAttribute('href')));
+    const link = links.find((a) => a.querySelector('time')) || null;
+    const href = link?.getAttribute('href') || box?.getAttribute('data-href') || links[0]?.getAttribute('href');
+    if (!href) continue;
+    const m = new URL(href, /^https?:/.test(location.href) ? location.href : 'https://x.com/').pathname.match(/^\/([^/]+)\/status\/(\d+)/);
     if (!m || seen.has(m[2])) continue;
-    const text = (art.querySelector('[data-testid="tweetText"]')?.innerText || '').trim();
+    const old = art.querySelector('[data-testid="tweetText"]');
+    const langs = [...art.querySelectorAll('[lang]')].filter((e) => !art.contains(e.parentElement.closest('[lang]')) && !/^\s*show more\s*$/i.test(e.innerText));
+    const text = ((old ? old.innerText : langs[0]?.innerText) || '').trim();
     if (!text) continue;
     seen.add(m[2]);
+    const btns = [...art.querySelectorAll('button,[role="button"]')].map((e) => e.getAttribute('aria-label') || '');
     const rep = art.querySelector('[data-testid="reply"]');
-    const rc = (rep?.getAttribute('aria-label') || rep?.innerText || '').match(/(\d[\d,.]*\s*[KkMm]?)/);
-    const vw = art.querySelector('a[href$="/analytics"]')?.getAttribute('aria-label')?.match(/(\d[\d,.]*\s*[KkMm]?)/);
+    const rl = rep ? (rep.getAttribute('aria-label') || rep.innerText || '') : (btns.find((l) => /\brepl(?:y|ies)\b/i.test(l)) || '');
+    const rc = rl.match(/(\d[\d,.]*\s*[KkMm]?)/);
+    const an = art.querySelector('a[href$="/analytics"]');
+    const vw = ((an?.getAttribute('aria-label') || an?.innerText || '')).match(/(\d[\d,.]*\s*[KkMm]?)/);
     out.push({ platform: 'x', url: `https://x.com/${m[1]}/status/${m[2]}`, text, author: m[1], comments: rc ? rc[1].trim() : 0,
-      views: vw ? vw[1].trim() : null, postedAt: link.querySelector('time')?.getAttribute('datetime') || null });
+      views: vw ? vw[1].trim() : null, postedAt: link?.querySelector('time')?.getAttribute('datetime') || when(m[2]) });
   }
   return out;
 }
@@ -928,6 +1071,21 @@ export function extractLinkedIn() {
     out.push({ platform: 'linkedin', url: `https://www.linkedin.com/feed/update/${urn}/`, text: text.slice(0, 3000),
       author: actor ? actor.innerText.trim().split('\n')[0] : null, authorUrl: actorLink ? actorLink.href.split('?')[0] : null,
       comments: cm ? cm[1] : 0, postedAt: (sub.match(/^\s*(\d+\s*[smhdwy]o?)\b/i) || [])[1] || null });
+  }
+  // the new design (late 2026): no ids in the page; each card's key is matched to its post id later
+  for (const box of document.querySelectorAll('[componentkey^="update-card-focus"]')) {
+    const key = box.getAttribute('componentkey').replace(/^update-card-focus/, '').replace(/FeedType_.*$/, '');
+    if (!key || seen.has(key)) continue;
+    const text = (box.querySelector('[data-testid="expandable-text-box"]')?.innerText || '').trim();
+    if (text.length < 20) continue;
+    seen.add(key);
+    const who = [...box.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label').match(/^View (.+?)[’']s?\s+(?:profile|page)/i)).find(Boolean);
+    const actorLink = box.querySelector('a[href*="/in/"], a[href*="/company/"]');
+    // the counts sit on the buttons: the number on the Comment button is the comment count (no number: 0)
+    const cm = (box.querySelector('button[aria-label="Comment"]')?.innerText || '').match(/(\d[\d,.]*\s*[KkMm]?)/) || (box.innerText || '').match(/(\d[\d,.]*)\s+comments?\b/i);
+    const ago = [...box.querySelectorAll('p, span')].map((e) => (e.innerText || '').trim()).find((t) => /^\d+\s*(?:s|m|h|d|w|mo|y|yr)s?\b\s*•/.test(t));
+    out.push({ platform: 'linkedin', url: null, liKey: key, text: text.slice(0, 3000), author: who ? who[1] : null,
+      authorUrl: actorLink ? actorLink.href.split('?')[0] : null, comments: cm ? cm[1] : 0, postedAt: ago ? ago.split('•')[0].trim() : null });
   }
   return out;
 }
@@ -1131,6 +1289,16 @@ export function extractLinkedInComments() {
     const who = n.querySelector('.comments-comment-meta__description-title, .comments-post-meta__name-text, .comments-comment-meta__actor span[aria-hidden="true"]');
     out.push({ id: n.getAttribute('data-id') || `${who?.innerText || 'anon'}:${text.slice(0, 40)}`, text: text.slice(0, 3000), author: (who?.innerText || '').trim().split('\n')[0] || null });
   }
+  // the new design (late 2026): each comment is a "replaceableComment_urn:li:comment:(...)" block
+  for (const n of document.querySelectorAll('[componentkey^="replaceableComment_urn:li:comment:"]')) {
+    const text = (n.querySelector('[data-testid="expandable-text-box"]')?.innerText || '').trim();
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    const who = [...n.querySelectorAll('[aria-label]')].map((e) => e.getAttribute('aria-label').match(/^View (.+?)[’']s?\s+(?:profile|page)/i)).find(Boolean);
+    const link = n.querySelector('a[href*="/in/"], a[href*="/company/"]');
+    out.push({ id: n.getAttribute('componentkey').replace(/^replaceableComment_/, ''), text: text.slice(0, 3000),
+      author: who ? who[1] : ((link?.innerText || '').trim().split('\n')[0] || null) });
+  }
   return out;
 }
 
@@ -1196,7 +1364,7 @@ function notice(platforms, searches, scrolls, pace, note, { target = 0, idleMin 
   console.log('Before this starts:');
   if (note) console.log(`- ${note} It has its own profile (leadfinder/browser-profile); your everyday browser profile is not used.`);
   console.log(`- Your own login is needed on: ${platforms.map((p) => SITES[p].name).join(', ')}. If one is missing I'll stop, open its login page and ask you to log in yourself (or you can leave that platform out).`);
-  console.log(`- It browses slowly, like a person: ${searches} search${searches === 1 ? '' : 'es'}, about ${mins} minute${mins === 1 ? '' : 's'}. After the logins are confirmed the window is minimized; leave it running.`);
+  console.log(`- It browses slowly, like a person: ${searches} search${searches === 1 ? '' : 'es'}, about ${mins} minute${mins === 1 ? '' : 's'}. After the logins are confirmed the window is minimized${minimizeMode ? '' : ' (moved completely off the screen instead while Facebook, LinkedIn or X is searched, as they show nothing in a minimized window)'}; leave it running.`);
   if (target) console.log(`- It keeps searching each platform until it has ${target} on-topic posts, or until ${idleMin} minute${idleMin === 1 ? '' : 's'} pass without a new one. Off-topic posts are dropped.`);
   if (comments) console.log('- Then it opens each post found that has replies and reads the comments, where people asking are leads too.');
   console.log('- It only reads and scrolls. It never posts, likes, follows or messages anyone.');
@@ -1434,7 +1602,11 @@ async function gotoPage(page, url) {
 }
 
 /** Where the page is: [page height, bottom of what is on screen]. */
-const scrollState = (page) => evalIn(page, () => [document.documentElement.scrollHeight, window.scrollY + window.innerHeight]).catch(() => null);
+const scrollState = (page) => evalIn(page, () => {
+  const se = document.scrollingElement || document.documentElement;
+  const box = se.scrollHeight <= se.clientHeight + 50 ? [...document.querySelectorAll('main, [role="main"]')].find((e) => e.scrollHeight > e.clientHeight + 50 && /auto|scroll/.test(getComputedStyle(e).overflowY)) : null;
+  return box ? [box.scrollHeight, box.scrollTop + box.clientHeight] : [document.documentElement.scrollHeight, window.scrollY + window.innerHeight];
+}).catch(() => null);
 
 export const TARGET_DEFAULT = 25;
 export const TARGET_MAX = 500;
@@ -1570,7 +1742,8 @@ async function searchOne({ browser, page, j, days: windowDays, scrolls, pace, op
         plat.lastNew = Date.now();
         await windowFor(page, j.p, opts);
       } else if (midWall) return 'skip';
-      const dom = await evalIn(page, EXTRACT[j.p]).catch(() => []);
+      let dom = await evalIn(page, EXTRACT[j.p]).catch(() => []);
+      if (j.p === 'linkedin') dom = linkedInLinks(dom, cap.items);
       const data = PAGE_DATA[j.p] ? PAGE_DATA[j.p][1](await evalIn(page, PAGE_DATA[j.p][0]).catch(() => [])) : [];
       let added = 0; let fresh = 0; let old = 0; let useful = 0;
       for (const raw of mergeItems([...cap.items, ...data, ...dom])) {
@@ -1604,6 +1777,7 @@ async function searchOne({ browser, page, j, days: windowDays, scrolls, pace, op
       if (useful) plat.lastNew = Date.now();
       if (plat.found.size >= need) return 'enough';
       if (Date.now() - plat.lastNew >= idleMs && (plat.dry || 0) >= (plat.minDry || 0)) return 'idle';
+      if (seenRaw.size >= SEARCH_MAX_SEEN || Date.now() - opened >= SEARCH_MAX_MIN * 60000) { j.result.early = SEARCH_CAP_SAID; return 'end'; }
       // the bottom of the results: the page stopped growing and nothing new came in, twice
       const s = await scrollState(page);
       const bottom = !!s && s[1] >= s[0] - 300 && s[0] === lastHeight;
@@ -1720,6 +1894,14 @@ export const FB_DRY_SEARCHES = 12;
  * before does not count.
  */
 export const MIN_DRY_SEARCHES = 6;
+/**
+ * One search reads at most this many results, or for this many minutes, then the next keyword gets
+ * its turn: a results page that never ends (LinkedIn's, late 2026) kept growing for 25 minutes on one
+ * keyword, 195 posts held in the page, until the computer ran low on memory (live test 18).
+ */
+export const SEARCH_MAX_SEEN = 150;
+export const SEARCH_MAX_MIN = 12;
+export const SEARCH_CAP_SAID = 'enough read for one search (the next keyword gets its turn)';
 /** The end of a search's line in the log: why it stopped scrolling. */
 export function earlySaid(r = {}) {
   if (!r.early) return '';
@@ -1847,7 +2029,9 @@ export async function readComments({ browser, page, p, posts, pace, opts, ui, on
       await openComments(page, p);
       await scrollComments(page, p, 3, pace);
       const dom = READ_COMMENTS[p] ? await evalIn(page, READ_COMMENTS[p]).catch(() => []) : [];
-      const fromDom = p === 'x' ? dom.map((t) => ({ id: t.url.split('/').pop(), url: t.url, text: t.text, author: t.author, postedAt: t.postedAt, comments: t.comments })) : dom;
+      // on X, the post it replies to shows above it: a reply is never older than the post
+      const xAt = p === 'x' ? Date.parse(post.postedAt) : NaN;
+      const fromDom = p === 'x' ? dom.filter((t) => !(xAt && Date.parse(t.postedAt) < xAt)).map((t) => ({ id: t.url.split('/').pop(), url: t.url, text: t.text, author: t.author, postedAt: t.postedAt, comments: t.comments })) : dom;
       const seen = new Set();
       const own = String(post.text || '').trim();
       const comments = [...cap.items, ...fromDom]
@@ -1919,8 +2103,12 @@ export async function runJobs({ browser, page, jobs, days: daysIn, scrolls, pace
   const tell = () => ui?.progress?.({ target: cap === Infinity ? 0 : cap, idleMinutes: idleMin, current, platforms: progress() });
   const saveP = (p) => {
     const items = [...plats[p].found.values()];
-    if (!items.length || plats[p].savedFile) return;
-    plats[p].savedFile = saveRaw(`${p}-browser`, { source: 'collect-browser', platform: p, collectedAt: new Date().toISOString(), days, target, items });
+    if (!items.length) return;
+    const data = { source: 'collect-browser', platform: p, collectedAt: new Date().toISOString(), days, target, items };
+    // written after every search and rewritten as it grows: a run stopped half way (low memory, live
+    // test 18) keeps what it found
+    if (plats[p].savedFile) { try { fs.writeFileSync(plats[p].savedFile, JSON.stringify(data, null, 2)); } catch { /* kept as it was */ } return; }
+    plats[p].savedFile = saveRaw(`${p}-browser`, data);
     saved.push(plats[p].savedFile);
   };
   const markDone = (j) => { if (!done) return; done.add(jobKey(j)); writeJson(PROGRESS, { sweep: sweepId, done: [...done] }); };
@@ -1959,7 +2147,7 @@ export async function runJobs({ browser, page, jobs, days: daysIn, scrolls, pace
     if (shareUntil && !lastShare) console.log(`  (its share of the time left: about ${Math.round((shareUntil - Date.now()) / 60000)} minutes, comments included; the next platform${left > 2 ? 's get' : ' gets'} the rest)`);
     if (platformDays(p, days) > days) console.log(`  (${SITES[p].name}: questions from the last ${platformDays(p, days)} days: its search finds almost nothing in ${days} days)`);
     await windowFor(page, p, opts);
-    if (ON_SCREEN.has(p) && !opts['no-minimize']) { console.log(`  (${ON_SCREEN_NOTE})`); ui?.note?.(ON_SCREEN_NOTE); }
+    if (ON_SCREEN.has(p) && !opts['no-minimize']) { console.log(`  (${onScreenNote(SITES[p].name)})`); ui?.note?.(onScreenNote(SITES[p].name)); }
     // the form's own step for this platform (joining the new Facebook groups), with the window as this platform needs it
     if (ui?.beforePlatform) await ui.beforePlatform(p, page).catch((e) => console.warn(`  ${SITES[p].name}: ${e.message.split('\n')[0]}`));
     await page.goto(SITES[p].home, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
@@ -2009,6 +2197,7 @@ export async function runJobs({ browser, page, jobs, days: daysIn, scrolls, pace
       }
       if (why === 'skip' || why === 'stopped') break;
       markDone(j); if (!j.anyTime || j.direct) plat.searches++;
+      saveP(p);
       if (p === 'quora' && !j.anyTime && !isFeed(j)) plat.datedDead = j.result.early === 'no results' ? (plat.datedDead || 0) + 1 : 0;
       if (j.direct && plat.datedDead === 2 && !plat.saidDirect) { plat.saidDirect = true; console.log('  (Quora: its search over the date window found nothing twice in a row, so the rest are searched without it, most relevant first; old questions are left out later)'); }
       // a search whose results were all found before is not a dry one: the platform still has them (live test 14)
@@ -3424,7 +3613,7 @@ async function searchWithFormOnce(opts) {
 
   console.log(`${await windowNote(opts)} It has its own profile (leadfinder/browser-profile); your everyday browser profile is not used.`);
   console.log('It opens on a form: choose there which platforms to search this time (one or several, logged in or not), the keywords and the date window.');
-  console.log(`Platforms you choose that are not logged in get their login page, and you log in yourself. Then the window is moved out of sight, off the screen (it stays in the taskbar; it comes back by itself when you are needed) and it searches slowly. Waiting up to ${formMinutes} minutes for the form.`);
+  console.log(`Platforms you choose that are not logged in get their login page, and you log in yourself. Then the window is minimized (restore it from the taskbar any time to watch; it comes back by itself when you are needed; while Facebook, LinkedIn or X is searched it is moved completely off the screen instead, as they show nothing in a minimized window) and it searches slowly. Waiting up to ${formMinutes} minutes for the form.`);
   let result = null; let skipped = []; let timer; let goal = null; let area = null;
   try {
     // a new search starts in a new window whose only tab is this form
@@ -3602,7 +3791,7 @@ async function searchWithFormOnce(opts) {
       console.log('Every chosen search is already done for this sweep (the form has a "repeat" option). Next: rank.js ingest');
       await sleep(1500); return;
     }
-    console.log(deadline ? `Searching ${names(ready)} for the lead goal: ${jobs.length} searches to start with; each platform until ${idleSaid(ready)} pass without a new post, then the next, round after round until ${c.leadTarget} leads are kept or ${clockOf(deadline)} (the ${c.maxHours}-hour limit). ${ready.some((p) => ON_SCREEN.has(p)) ? 'The window is minimized, except while Facebook is searched (it shows posts only in a window on screen).' : 'The window is minimized.'}`
+    console.log(deadline ? `Searching ${names(ready)} for the lead goal: ${jobs.length} searches to start with; each platform until ${idleSaid(ready)} pass without a new post, then the next, round after round until ${c.leadTarget} leads are kept or ${clockOf(deadline)} (the ${c.maxHours}-hour limit). ${minimizeMode ? (ready.some((p) => ON_SCREEN.has(p)) ? 'The window is minimized, except while Facebook is searched (it shows posts only in a window on screen).' : 'The window is minimized.') : ready.some((p) => ON_SCREEN.has(p)) ? `The window is minimized, except while ${names(ready.filter((p) => ON_SCREEN.has(p)))} ${ready.filter((p) => ON_SCREEN.has(p)).length > 1 ? 'are' : 'is'} searched: then it is moved completely off the screen (they show nothing in a minimized window), and minimized again after.` : 'The window is minimized.'}`
       : `Searching ${names(ready)}: ${jobs.length} searches, about ${estimateMinutes(jobs.length, ready.length, state.scrolls, pace(), perRound, c.comments)} minutes, with the window minimized.`);
     state.goal = c.leadTarget ? { target: c.leadTarget, kept: 0, round: 1, until: new Date(deadline).toISOString(), days: c.days } : null;
     state.review = opts['review-first'] ? 'agent' : 'none';
