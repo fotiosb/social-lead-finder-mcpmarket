@@ -380,7 +380,7 @@ can be searched without joining**. On the form:
   network" is not "Home Care & Home Wellness Network"), that the user does not search yet, groups
   where members ask (help, support, problems, a users' community) and the busiest and biggest
   first, searched before the older groups (each group's newest posts after all the keyword
-  searches); buy-and-sell, shop, supplier and factory groups (full of other sellers), groups
+  searches; a group named after a country or region ranks below the rest unless that place is the user's area or part of what they promote); buy-and-sell, shop, supplier and factory groups (full of other sellers), groups
   where admins publish tips, tricks or news, work-from-home, "opportunity", diaspora and care
   groups, and groups selling cracks or free downloads are left out. The output, the end page, the Search results page and the reply desk list them
   with links and how many of each one's searches were done so far (the rest come in later rounds
@@ -519,7 +519,12 @@ That is free because nothing is fetched.
 **a) The reply desk (after a browser search).** `collect-browser.js report` opens **Search
 results** and **Leads in comments** in the Social Lead Finder window, with a checkbox on every
 post and comment, **Select all** for each platform, and, on the leads page, one for every post's
-comments. At the bottom the user chooses how the replies get written:
+comments. Each thread is listed once: a post that asks for nothing itself but has leads in its
+comments is only on **Leads in comments**, with them. Items of the same thread picked together are
+marked "same thread", and once one reply in a thread is in its box or posted, the desk warns on
+the others and asks before putting in a second one. While the AI agent (or Llama) checks a round,
+the window stays minimized; it comes into view when these pages open. At the bottom the user
+chooses how the replies get written:
 
 - **Write the replies myself:** the reply desk opens with empty forms.
 - **Fill in the replies with AI**, with either:
@@ -550,7 +555,7 @@ drafts to pick from, an editable reply, and one button named after the platform 
 Reddit**, **Answer on Quora**, **Reply on X** and so on). That button opens the post in another
 tab of the window and puts the reply into the platform's reply box (under the person's own
 comment where it can find it) and copies it. The user checks it there and presses the
-platform's own button, then **Mark as posted** in the desk. Its choices are saved in
+platform's own button; the desk watches that tab and marks it posted by itself once the reply shows on the page (or X says "Your post was sent"), and **Mark as posted** does the same by hand. Its choices are saved in
 `leadfinder/reply-desk.json`. When `report` ends, it prints how many were posted, put in a
 reply box or skipped; pass that on. The text must stay in the box: Reddit can swap its first box
 for the real editor just after, so the box is watched for a few seconds and the text typed again

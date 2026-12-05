@@ -43,7 +43,7 @@ const POST_PAGE = `<!doctype html><html><body>
 function runOf(base) {
   return {
     at: '2026-11-20T10:00:00.000Z', lines: ['Reddit: 1 of 25 posts'], commentsRead: 1, dropped: { posts: [], leads: [] },
-    posts: [{ id: 'p1', platform: 'reddit', url: `${base}/post`, text: 'Piano teacher recommendations in Leeds?', comments: 3, author: 'op' }],
+    posts: [{ id: 'p1', platform: 'reddit', url: `${base}/post`, text: 'Piano teacher recommendations in Leeds?', comments: 3, author: 'op', asks: true }],
     leads: [{ id: 'c1', postId: 'p1', platform: 'reddit', text: 'Can anyone recommend a piano teacher near Leeds? Ours moved away.', author: 'sam', score: 8, reasons: ['asks for a recommendation'] }],
   };
 }
@@ -130,12 +130,18 @@ test('reply desk: tick, write, the reply lands in the platform\'s own box (not s
     assert.equal(await post.$eval('#under', (t) => t.value), 'Sorry to hear that. Check they are insured.', 'goes under their comment');
     assert.equal(await post.evaluate(() => document.body.dataset.sent || null), null, 'never submitted');
 
+    // the user posts c1 on the page (out of its box, onto the page): the desk sees it and marks it by itself (live test 18g)
+    await post.evaluate(() => { const t = document.getElementById('under'); const p = document.createElement('p'); p.textContent = t.value; t.value = ''; document.body.appendChild(p); });
+    let st = null;
+    for (let i = 0; i < 30 && st !== 'posted'; i++) { await new Promise((res) => setTimeout(res, 300)); st = (await state()).desk.items.c1.status; }
+    assert.equal(st, 'posted', 'seen on the page: marked posted without Mark as posted');
     await api({ type: 'mark', id: 'p1', status: 'posted' });
     await api({ type: 'finish' });
     assert.equal(await done, 'finished');
     const saved = JSON.parse(fs.readFileSync(desk.deskFile(), 'utf8'));
     assert.equal(saved.items.p1.status, 'posted');
-    assert.equal(saved.items.c1.status, 'sent');
+    assert.equal(saved.items.c1.status, 'posted');
+    assert.equal(saved.items.c1.seenPosted, true);
   } finally { console.log = log; await real.close(); await site.close(); }
 });
 

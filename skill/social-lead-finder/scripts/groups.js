@@ -270,6 +270,12 @@ export function phraseIn(nameWords, phrase) {
   });
 }
 
+// a group named after a country, a people or a region ("... Malaysia", "Pinoy ..."): with no area given,
+// the biggest of these came first and the search spent its group turns abroad (live test 18); they
+// now rank below the groups that name no place, and below the user's own town when one is given
+export const PLACE_WORDS = new Set("afghanistan albania algeria angola argentina armenia australia austria azerbaijan bahrain bangladesh belarus belgium bolivia bosnia botswana brazil brunei bulgaria cambodia cameroon canada chile china colombia congo croatia cuba cyprus czech denmark dubai ecuador egypt emirates england estonia ethiopia fiji finland france georgia germany ghana greece guatemala haiti honduras hongkong hungary iceland india indonesia iran iraq ireland israel italy jamaica japan jordan kazakhstan kenya korea kuwait laos latvia lebanon liberia libya lithuania luxembourg madagascar malawi malaysia maldives mali malta mauritius mexico moldova mongolia montenegro morocco mozambique myanmar namibia nepal netherlands holland zealand nicaragua nigeria norway oman pakistan palestine panama paraguay peru philippines poland portugal qatar romania russia rwanda saudi scotland senegal serbia singapore slovakia slovenia somalia spain lanka sudan sweden switzerland syria taiwan tanzania thailand tunisia turkey uganda ukraine uae uruguay uzbekistan venezuela vietnam wales yemen zambia zimbabwe afghan albanian algerian argentine argentinian armenian australian austrian bangladeshi belgian bolivian brazilian british bulgarian cambodian cameroonian canadian chilean chinese colombian croatian cuban czech danish dutch ecuadorian egyptian emirati english ethiopian filipino filipina finnish french georgian german ghanaian greek haitian hungarian indian indonesian iranian iraqi irish israeli italian jamaican japanese jordanian kenyan korean kuwaiti lebanese malaysian maltese mexican moroccan nepali nepalese nigerian norwegian omani pakistani palestinian peruvian pinoy polish portuguese qatari romanian russian saudi scottish serbian singaporean somali spanish lankan sudanese swedish swiss syrian taiwanese tanzanian thai tunisian turkish ugandan ukrainian venezuelan vietnamese welsh yemeni zambian zimbabwean africa african asia asian europe european arab arabian gulf caribbean latino latina latam desi".split(' '));
+// (a place that is part of what is promoted, "Thai food", does not count)
+export const namesPlace = (name, own = '') => { const mine = new Set(words(own)); return words(name).some((w) => PLACE_WORDS.has(w) && !mine.has(w)); };
 function rankBy(cards, { terms = [], subject = null, area = '', exclude = [], max = GROUPS_PER_TURN, minMembers = MIN_MEMBERS } = {}) {
   const { phrases, strong, acronyms } = groupTerms(terms);
   // the words of what is promoted (keywords, products, description; not the community searches):
@@ -295,12 +301,13 @@ function rankBy(cards, { terms = [], subject = null, area = '', exclude = [], ma
       const acroHits = [...acronyms].filter((x) => w.has(x)).length;
       const local = [...w].some((x) => town.has(x));
       const relevance = phraseHits * 4 + strongHits * 3 + acroHits * 2;
+      const abroad = !local && namesPlace(c.name, all);
       const helpGroup = HELP_GROUP.test(c.name);
       const onSubject = own ? own.phrases.some((p) => phraseIn(nw, p)) || [...own.strong].some((x) => w.has(x)) || [...own.acronyms].some((x) => w.has(x)) : relevance > 0;
       // relevance only lets a group in and breaks ties: among groups about the subject, the busiest and
       // biggest first, and groups where members ask (help, support, a users' community) before the rest
-      const score = Math.min(4, relevance) + (local ? 3 : 0) + (helpGroup ? 2 : 0) + Math.min(4, Math.log10(1 + (c.perDay || 0)) * 2) + Math.min(4, Math.log10(1 + c.members) - 2);
-      return { url: c.url, name: c.name, meta: c.meta, members: c.members, perDay: c.perDay, local, relevance, score: Math.round(score * 10) / 10,
+      const score = Math.min(4, relevance) + (local ? 3 : 0) - (abroad ? 3 : 0) + (helpGroup ? 2 : 0) + Math.min(4, Math.log10(1 + (c.perDay || 0)) * 2) + Math.min(4, Math.log10(1 + c.members) - 2);
+      return { url: c.url, name: c.name, meta: c.meta, members: c.members, perDay: c.perDay, local, relevance, score: Math.round(score * 10) / 10, ...(abroad ? { abroad: true } : {}),
         joinable: relevance > 0 && (onSubject || (helpGroup && phraseHits > 0)) };
     })
     // about the subject (small ones only when local), or a big enough group of the user's own town

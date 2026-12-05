@@ -294,6 +294,12 @@ export function replyPosted(start) {
   return false;
 }
 
+/** In the platform's page: the platform says a reply was just sent (X: "Your post was sent"). */
+export function postedToast() {
+  return [...document.querySelectorAll('[data-testid="toast"], [role="alert"], [role="status"]')]
+    .some((e) => /\b(your (post|reply|comment) was (sent|posted)|reply sent|comment posted)\b/i.test(e.textContent || ''));
+}
+
 /** In the platform's page: whether a box (its shadow parts included) now holds the start of the reply. */
 export function replyBoxHas(start) {
   const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -328,7 +334,7 @@ label.all{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:
 .item{display:flex;gap:10px;align-items:flex-start;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0 0 6px}
 .item.sel{background:var(--sel);border-color:var(--accent)}.item input{margin-top:4px;flex:none;width:17px;height:17px}
 .item .body{min-width:0;flex:1}.meta{font-size:12px;color:var(--muted)}.txt{white-space:pre-wrap;overflow-wrap:anywhere}
-.rb{display:inline-block;font-size:12px;font-weight:700;border-radius:4px;padding:1px 7px;margin:0 6px 0 0;background:var(--warnbg);color:var(--warn);border:1px solid var(--warn)}
+.rb,.thr{display:inline-block;font-size:12px;font-weight:700;border-radius:4px;padding:1px 7px;margin:0 6px 0 0;background:var(--warnbg);color:var(--warn);border:1px solid var(--warn)}.thr[hidden]{display:none}
 .badge{display:inline-block;font-size:11px;font-weight:600;border-radius:4px;padding:0 6px;margin-left:6px;background:var(--chip);color:var(--muted)}.badge.posted{color:var(--ok)}
 details.post{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:0 0 8px}details.post>summary{cursor:pointer;padding:10px 12px;display:flex;gap:10px;align-items:flex-start}
 details.post>summary input{margin-top:4px;flex:none;width:17px;height:17px}details.post .in{padding:0 12px 8px}details.post .item{border-style:dashed}
@@ -373,14 +379,24 @@ function act(a){return api('action',a).then(function(r){if(r&&r.error)alert(r.er
 function sel(){return new Set(S.desk.selected)}
 function st(id){var it=S.desk.items[id];return it?it.status:null}
 function badge(id){var s=st(id);if(!s||s==='todo')return '';var w={ready:'draft ready',sent:'in the reply box',posted:'posted',skipped:'skipped'}[s]||s;return '<span class="badge '+s+'">'+esc(w)+'</span>'}
-function nav(){var n=S.desk.selected.length;return '<nav>'+[['results','Search results ('+S.run.posts.length+')'],['leads','Leads in comments ('+S.run.leads.length+')'],['reply','Reply desk'+(n?' ('+n+')':'')]].map(function(v){return '<a href="?t='+T+'&view='+v[0]+'" class="'+(v[0]===VIEW?'on':'')+'">'+esc(v[1])+'</a>'}).join('')+'</nav>'}
+// one thread, one place (live test 18: a LinkedIn post was on Search results and its comment lead on
+// Leads in comments; the user almost replied twice in the same thread): a post that does not ask for
+// anything itself but holds leads in its comments is listed only on Leads in comments, as their post
+function leadPosts(){var o={};S.run.leads.forEach(function(l){o[l.postId]=1});return o}
+function resultPosts(){var lp=leadPosts();return S.run.posts.filter(function(p){return p.asks||!lp[p.id]})}
+// the thread of a post or comment (a comment's thread is its post), and the other picks in it
+function threadOf(i){var y=S.items[i]||{};return y.kind==='comment'?y.postId:i}
+function sameThread(id){var t=threadOf(id);return S.desk.selected.filter(function(i){return i!==id&&threadOf(i)===t})}
+function repliedInThread(id){return sameThread(id).filter(function(i){var s=st(i);return s==='posted'||s==='sent'})}
+function idsSaid(l){return l.map(function(i){var y=S.items[i]||{};return (y.kind==='comment'?'the comment by '+(y.author||'someone'):'the post'+(y.author?' by '+y.author:''))+' ('+i+')'}).join(', ')}
+function nav(){var n=S.desk.selected.length;return '<nav>'+[['results','Search results ('+resultPosts().length+')'],['leads','Leads in comments ('+S.run.leads.length+')'],['reply','Reply desk'+(n?' ('+n+')':'')]].map(function(v){return '<a href="?t='+T+'&view='+v[0]+'" class="'+(v[0]===VIEW?'on':'')+'">'+esc(v[1])+'</a>'}).join('')+'</nav>'}
 function groups(list){var g={};list.forEach(function(x){(g[x.platform]=g[x.platform]||[]).push(x)});return g}
 function itemHtml(x,kind){var u=link(x.url);
   var meta=kind==='post'?[typeof x.comments==='number'?x.comments+(x.platform==='quora'?' answer':' repl')+(x.platform==='quora'?(x.comments===1?'':'s'):(x.comments===1?'y':'ies')):'',x.group||'',x.author?'by '+x.author:'',x.postedAt?day(x.postedAt):x.anyDate?'date not known: found without the date filter, check it is recent':'',x.foundVia?'“'+x.foundVia+'”':'',x.care?'take care: mentions self-harm':'',x.asks?'asks for something: a lead':'',x.local?'names '+((S.run.area||{}).place||'your area'):''].filter(Boolean).join(' · ')
     :[x.author||'someone',typeof x.score==='number'?'score '+x.score:'',x.postedAt?day(x.postedAt):'',x.care?'take care: mentions self-harm':'',x.onSeller?'on another seller’s post':'',x.local?'names '+((S.run.area||{}).place||'your area'):''].filter(Boolean).join(' · ');
   return '<label class="item" data-row="'+esc(x.id)+'"><input type="checkbox" data-id="'+esc(x.id)+'"><div class="body">'
     +(kind==='post'?(u?'<a class="txt" href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(clip(x.text,400))+'</a>':'<span class="txt">'+esc(clip(x.text,400))+'</span>'):'<span class="txt">'+esc(clip(x.text,800))+'</span>')
-    +'<div class="meta">'+repliedHtml(x)+esc(meta)+'<span data-badge="'+esc(x.id)+'"></span>'+((x.reasons||[]).length?' · '+esc(x.reasons.join(', ')):'')+'</div></div></label>'}
+    +'<div class="meta"><span class="thr" data-th="'+esc(x.id)+'" hidden></span>'+repliedHtml(x)+esc(meta)+'<span data-badge="'+esc(x.id)+'"></span>'+((x.reasons||[]).length?' · '+esc(x.reasons.join(', ')):'')+'</div></div></label>'}
 // a post or comment the user replied to in an earlier search (marked posted, or put in the reply box)
 function repliedText(r){return r.how==='posted'?'You replied to this before ('+r.at+')':'You put a reply in its box before ('+r.at+'): maybe posted'}
 function repliedHtml(x){return x.replied?'<span class="rb">'+esc(repliedText(x.replied))+'</span>':''}
@@ -392,9 +408,9 @@ function toJoinHtml(){var l=S.run.toJoin||[];if(!l.length)return '';
   return '<div class="lines tojoin"><p><b>Facebook groups to join yourself ('+l.length+'):</b> joining '+(l.length===1?'it':'them')+' had a problem (questions to answer, a Join that did not work, a check), so the search left '+(l.length===1?'it':'them')+' for you and never tries again. If you like, open them all, answer any questions and press Join in each; they are searched either way.</p><ul class="rl">'
     +l.map(function(g){var u=link(g.url);return '<li>'+(u?'<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(g.name||u)+'</a>':esc(g.name||''))+(g.why?' <span class="note">'+esc(g.why)+'</span>':'')+' <button data-tj="group-joined" data-url="'+esc(g.url)+'">Joined ✓</button> <button data-tj="group-forget" data-url="'+esc(g.url)+'" title="Take it off this list (it is still searched)">Not for me</button></li>'}).join('')
     +'</ul><div class="row"><button class="primary" data-tj="open-groups">Open '+(l.length===1?'it':'all '+l.length)+' to join</button><span class="note" id="tjmsg">'+tjMsg+'</span></div></div>'}
-function buildResults(){var dp=((S.run.droppedItems||{}).posts||[]).filter(function(x){return x.why!=='area'}).length,g=groups(S.run.posts),h=nav()+'<h1>Search results</h1>'+((S.run.groupsFound||[]).length?'<div class="lines"><p><b>'+esc(S.run.groupsHead||('New Facebook groups found this time ('+S.run.groupsFound.length+')'))+':</b></p><ul class="rl">'+S.run.groupsFound.map(function(g){var u=link(g.url);return '<li>'+(u?'<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(g.name||u)+'</a>':esc(g.name||''))+(g.meta?' <span class="note">'+esc(g.meta)+'</span>':'')+(g.label?' <span class="note">· '+esc(g.label)+'</span>':'')+'</li>'}).join('')+'</ul><p class="note">'+esc(S.run.groupsNote||'')+'</p></div>':'')+toJoinHtml()+((S.run.report||[]).length?'<div class="lines"><p><b>'+(S.run.review==='agent'?'What the search found, before '+(S.run.checkedBy==='llama'?'Llama&#39;s':'your AI agent&#39;s')+' check:':'What the search found:')+'</b></p>'+report()+'</div>':'')+(dp?'<p class="sub">'+plural(S.run.posts.length,'post')+' shown. '+who(1)+' dropped '+dp+' that '+(dp===1?'was not a real lead':'were not real leads')+' for what you promote (off-topic, too far away, or ads and posts by other sellers).</p>':'')+(S.run.goalText?'<p class="sub goal">'+esc(S.run.goalText)+(S.run.goalShort?' <button data-a="search-again">Search again</button> <span class="note">another round, with a new '+S.run.goalShort+'-hour limit from now</span>':'')+'</p>':'')+'<p class="sub">Tick the posts you want to answer, then choose below how the replies get written. You check and post every reply yourself.</p>';
+function buildResults(){var dp=((S.run.droppedItems||{}).posts||[]).filter(function(x){return x.why!=='area'}).length,rp=resultPosts(),moved=S.run.posts.length-rp.length,g=groups(rp),h=nav()+'<h1>Search results</h1>'+((S.run.groupsFound||[]).length?'<div class="lines"><p><b>'+esc(S.run.groupsHead||('New Facebook groups found this time ('+S.run.groupsFound.length+')'))+':</b></p><ul class="rl">'+S.run.groupsFound.map(function(g){var u=link(g.url);return '<li>'+(u?'<a href="'+esc(u)+'" target="_blank" rel="noopener noreferrer">'+esc(g.name||u)+'</a>':esc(g.name||''))+(g.meta?' <span class="note">'+esc(g.meta)+'</span>':'')+(g.label?' <span class="note">· '+esc(g.label)+'</span>':'')+'</li>'}).join('')+'</ul><p class="note">'+esc(S.run.groupsNote||'')+'</p></div>':'')+toJoinHtml()+((S.run.report||[]).length?'<div class="lines"><p><b>'+(S.run.review==='agent'?'What the search found, before '+(S.run.checkedBy==='llama'?'Llama&#39;s':'your AI agent&#39;s')+' check:':'What the search found:')+'</b></p>'+report()+'</div>':'')+(dp?'<p class="sub">'+plural(rp.length,'post')+' shown. '+who(1)+' dropped '+dp+' that '+(dp===1?'was not a real lead':'were not real leads')+' for what you promote (off-topic, too far away, or ads and posts by other sellers).</p>':'')+(S.run.goalText?'<p class="sub goal">'+esc(S.run.goalText)+(S.run.goalShort?' <button data-a="search-again">Search again</button> <span class="note">another round, with a new '+S.run.goalShort+'-hour limit from now</span>':'')+'</p>':'')+(moved?'<p class="sub">'+plural(moved,'post')+' whose comments hold leads '+(moved===1?'is':'are')+' on the <a href="?t='+T+'&view=leads">Leads in comments</a> page with '+(moved===1?'its':'their')+' leads, so each thread is listed once.</p>':'')+'<p class="sub">Tick the posts you want to answer, then choose below how the replies get written. You check and post every reply yourself.</p>';
   Object.keys(g).forEach(function(p){h+='<div class="sec"><h2>'+esc(LABELS[p]||p)+' <span class="note">'+g[p].length+' post'+(g[p].length===1?'':'s')+'</span></h2><label class="all"><input type="checkbox" data-all="'+esc(g[p].map(function(x){return x.id}).join(','))+'"> Select all on '+esc(LABELS[p]||p)+'</label></div>'+g[p].map(function(x){return itemHtml(x,'post')}).join('')});
-  if(!S.run.posts.length)h+='<p class="empty">No posts left in this search.</p>';
+  if(!rp.length)h+='<p class="empty">'+(moved?'Every post left is on the Leads in comments page, with its leads.':'No posts left in this search.')+'</p>';
   var di=(S.run.droppedItems||{}).posts||[];
   if(di.length){var dg=groups(di);var na=di.filter(function(x){return x.why==='area'}).length;var ns=di.filter(function(x){return x.why==='seller'}).length,nr=di.length-na-ns;h+='<details class="dropped"><summary>Left out: '+di.length+' post'+(di.length===1?'':'s')+' ('+Object.keys(dg).map(function(p){return esc(LABELS[p]||p)+' '+dg[p].length}).join(', ')+')'+(ns?': '+ns+' other seller'+(ns===1?'&#39;s post':'s&#39; posts')+(nr?', '+nr+' not real leads':''):'')+'</summary><p class="sub">'+(ns?ns+' other seller'+(ns===1?'&#39;s post':'s&#39; posts')+' (adverts): the people asking in '+(ns===1?'its':'their')+' comments are kept as leads. ':'')+(nr?nr+' dropped by '+who()+' as not real leads for what you promote: off-topic or too far away. ':'')+(na?na+' not naming '+esc((S.run.area||{}).place||'your area')+'. ':'')+'Restore brings one back.</p>'
     +[['seller','Other sellers&#39; posts'],['other','Not real leads']].map(function(k){var part=di.filter(function(x){return k[0]==='seller'?x.why==='seller':x.why!=='seller'});if(!part.length)return '';var pg=groups(part);return (ns&&nr?'<h2>'+k[1]+' <span class="note">'+part.length+'</span></h2>':'')+Object.keys(pg).map(function(p){return '<h3>'+esc(LABELS[p]||p)+' <span class="note">'+pg[p].length+' dropped</span></h3>'+pg[p].map(dropHtml).join('')}).join('')}).join('')+'</details>'}
@@ -418,6 +434,7 @@ function buildLeads(){var byPost={};S.run.leads.forEach(function(l){(byPost[l.po
   if(dli.length)h+='<details class="dropped"><summary>Dropped: '+dli.length+' lead'+(dli.length===1?'':'s')+'</summary><p class="sub">Restore brings one back when its post is still in the results.</p>'+dli.map(dropHtml).join('')+'</details>';
   app.innerHTML=h}
 function syncChecks(){var s=sel();
+  app.querySelectorAll('[data-th]').forEach(function(e){var o=sameThread(e.dataset.th);e.hidden=!o.length;e.textContent=o.length?'Same thread as '+idsSaid(o)+', which you picked: one reply per thread is usually enough':''});
   app.querySelectorAll('input[data-id]').forEach(function(c){c.checked=s.has(c.dataset.id);c.closest('.item').classList.toggle('sel',c.checked)});
   app.querySelectorAll('input[data-all]').forEach(function(c){var ids=c.dataset.all.split(',').filter(Boolean),n=ids.filter(function(i){return s.has(i)}).length;c.checked=!!ids.length&&n===ids.length;c.indeterminate=n>0&&n<ids.length});
   app.querySelectorAll('[data-badge]').forEach(function(b){b.innerHTML=badge(b.dataset.badge)})}
@@ -459,7 +476,7 @@ function renderReply(){var s=S.desk.selected,items=S.items;
   h+='<div class="row"><button data-a="finish">I’m done: close the reply desk</button><span class="note">Tick more on the Search results or Leads in comments page (the links at the top) any time; they join this list.</span></div>';
   h+='<div id="notice">'+noticeHtml()+'</div>';
   h+='<div class="desk"><div class="list" id="list">'+s.map(function(i){var y=items[i]||{},q=S.desk.items[i]||{},k=q.status||'todo';var dk=k==='todo'&&q.drafts&&q.drafts.length?'ready':k;
-    return '<button data-open="'+esc(i)+'" class="'+(i===id?'on':'')+'"><span class="meta"><span class="dot '+esc(dk)+'"></span>'+esc(LABELS[y.platform]||y.platform)+' · '+(y.kind==='comment'?'comment':'post')+'<span class="dr">'+(q.drafting||busy(i)?' · drafting…':'')+'</span></span><span class="t">'+esc(clip(y.text,80))+'</span></button>'}).join('')+'</div>';
+    return '<button data-open="'+esc(i)+'" class="'+(i===id?'on':'')+'"><span class="meta"><span class="dot '+esc(dk)+'"></span>'+esc(LABELS[y.platform]||y.platform)+' · '+(y.kind==='comment'?'comment':'post')+'<span class="dr">'+(q.drafting||busy(i)?' · drafting…':'')+(sameThread(i).length?' · same thread':'')+'</span></span><span class="t">'+esc(clip(y.text,80))+'</span></button>'}).join('')+'</div>';
   h+='<div class="card" id="editor"></div></div>';
   app.innerHTML=h;var l=document.getElementById('list');if(l)l.dataset.sig=s.join();renderEditor(true)}
 function renderEditor(force){var id=current(),x=S.items[id]||{},d=S.desk.items[id]||{text:'',drafts:[],status:'todo',flags:[]};var ed=document.getElementById('editor');if(!ed)return;
@@ -471,17 +488,19 @@ function renderEditor(force){var id=current(),x=S.items[id]||{},d=S.desk.items[i
   if(x.care)h+='<div class="warn">'+esc(CARE_NOTE)+' No draft is written for it automatically.</div>';
   if(x.onSeller)h+='<div class="warn">'+esc(SELLER_NOTE)+'</div>';
   if(x.replied)h+='<div class="warn"><b>'+esc(repliedText(x.replied))+'.</b> Check your earlier reply there before writing another.</div>';
+  var rt=repliedInThread(id),ot=sameThread(id);if(rt.length)h+='<div class="warn thread"><b>You already replied in this thread</b>: '+esc(idsSaid(rt))+'. A second reply in the same thread can look like spam: skip this one unless it answers something different.</div>';else if(ot.length)h+='<div class="note thread">Same thread as '+esc(idsSaid(ot))+', also on your list: one reply per thread is usually enough.</div>';
   if(x.platform==='tiktok'){var lt=lastOn('tiktok',id),ago=lt?Math.floor((Date.now()-lt)/60000):null;h+='<div class="note">'+esc(TIKTOK_NOTE)+(ago!==null&&ago<15?' <b>Your last TikTok reply went out '+(ago<1?'less than a minute':plural(ago,'minute'))+' ago.</b>':'')+'</div>'}
   h+='<div class="orig txt">'+esc(clip(x.text,2000))+'</div>';
   if(b)h+='<div class="note"><b>'+(S.desk.agentWaiting?'Your AI agent':'Llama')+' is writing this reply.</b> Its box opens when the draft is ready.</div>';
   h+='<div class="row drafts" id="drafts"></div><textarea id="reply"'+(b?' disabled placeholder="Being drafted…"':' placeholder="Write your reply…"')+'>'+esc(d.text||'')+'</textarea>';
   h+='<div class="row"><span class="note" id="count"></span><span class="flags" id="flags"></span></div>';
   var off=b?' disabled':'';h+='<div class="row"><button class="primary" id="send"'+off+'>'+esc(lbl)+'</button><button id="posted"'+off+'>Mark as posted ✓</button><button id="skip"'+off+'>Skip</button>'+(S.desk.mode==='llama'?'<button id="redraft">New Llama draft</button>':'')+'</div>';
-  h+='<div class="note">The button puts the reply into '+esc(LABELS[x.platform]||'the platform')+'’s reply box (and copies it) in another tab of this window. You press '+esc(LABELS[x.platform]||'the platform')+'’s own button there, then come back here and press <b>Mark as posted</b>.</div>';
+  h+='<div class="note">The button puts the reply into '+esc(LABELS[x.platform]||'the platform')+'’s reply box (and copies it) in another tab of this window. You press '+esc(LABELS[x.platform]||'the platform')+'’s own button there, then come back here: once it shows on the page there, this desk marks it as posted by itself (or press <b>Mark as posted</b>).</div>';
   if(msg&&msg.id===id)h+='<div class="msg">'+msg.html+'</div>';
   ed.innerHTML=h;renderDraftButtons(d);count();
   var t=document.getElementById('reply');t.oninput=function(){dirty=true;count();clearTimeout(editTimer);editTimer=setTimeout(function(){api('action',{type:'edit',id:id,text:t.value}).then(function(){dirty=false})},600)};
   document.getElementById('send').onclick=function(){var text=t.value.trim();if(!text){alert('Write the reply first.');return}
+    var rt2=repliedInThread(id);if(rt2.length&&!confirm('You already replied in this thread ('+idsSaid(rt2)+'). Put a second reply in the same thread anyway?'))return;
     if(navigator.clipboard)navigator.clipboard.writeText(text).catch(function(){});
     msg={id:id,html:'Opening '+esc(LABELS[x.platform]||'the platform')+'…'};renderEditor(true);
     api('action',{type:'send',id:id,text:text}).then(function(r){msg={id:id,html:r.error?esc(r.error):r.html||esc(r.message||'')};return poll(true)}).then(function(){renderEditor(true)})};
@@ -511,7 +530,7 @@ function render(){if(VIEW==='reply'){if(!built){built=true;renderReply()}else{re
   else{if(!built){built=true;VIEW==='leads'?buildLeads():buildResults()}syncChecks()}renderBar()}
 function renderList(){var l=document.getElementById('list');if(!l||l.dataset.sig!==S.desk.selected.join()){renderReply();return}
   var nb=document.getElementById('notice'),nh=noticeHtml();if(nb&&nb.innerHTML!==nh)nb.innerHTML=nh;
-  S.desk.selected.forEach(function(i){var q=S.desk.items[i]||{},k=q.status||'todo',dk=k==='todo'&&q.drafts&&q.drafts.length?'ready':k,b=l.querySelector('[data-open="'+i+'"] .dot');if(b)b.className='dot '+dk;var r=l.querySelector('[data-open="'+i+'"] .dr');if(r)r.textContent=q.drafting||busy(i)?' · drafting…':''})}
+  S.desk.selected.forEach(function(i){var q=S.desk.items[i]||{},k=q.status||'todo',dk=k==='todo'&&q.drafts&&q.drafts.length?'ready':k,b=l.querySelector('[data-open="'+i+'"] .dot');if(b)b.className='dot '+dk;var r=l.querySelector('[data-open="'+i+'"] .dr');if(r)r.textContent=(q.drafting||busy(i)?' · drafting…':'')+(sameThread(i).length?' · same thread':'')})}
 function poll(once){return api('state').then(function(s){lost=0;var first=!S;S=s;if(s.now)skew=Date.now()-s.now;if(first)document.title={results:'Search Results',leads:'Leads in Comments',reply:'Reply Desk'}[VIEW]||'Reply Desk';
     if(first&&(S.desk.llama||{}).status==='unknown')api('action',{type:'llama-check'});render();if(S.closed){app.insertAdjacentHTML('afterbegin','<div class="warn">The reply desk is closed. You can close this window.</div>');bar.hidden=true;return}if(!once)setTimeout(poll,1500)})
   .catch(function(){if(once)return;if(++lost===3&&S&&!(S.desk&&S.desk.agentWaiting)){app.insertAdjacentHTML('afterbegin','<div class="warn">The reply desk has stopped. Your AI agent can open it again with: collect-browser.js report</div>');bar.hidden=true}setTimeout(poll,2000)})}

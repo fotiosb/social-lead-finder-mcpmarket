@@ -63,7 +63,7 @@ import { sourcesFor, BROWSER_RISKY, BROWSER_DEFAULT, pickPosts, platformName, PL
 import { onTopic, tidyCounts, topicTerms, scoreItem, parseWhen, keywordHits, normaliseUrl, ASKS, asksFor, showsInterest, looksLikeAd, nobodyAsks } from './rank.js';
 import { makeRun, saveRun, loadRun, dropFromRun, runListing, writeReports, addWebResults, mergeRound, goalStatus, leadCount, markAsking, restoreInRun, restartGoal, reportGroups, GROUPS_NOTE, PROMO_NOTE, groupsHead, groupSearchedLabel, unreadComments, rememberReplied } from './review.js';
 import { remember, rememberReply } from './llama-coach.js';
-import { startDesk, deskItems, loadDesk, saveDesk, deskItem, mergeDrafts, findReplyBox, focusReplyBox, replyBoxHas, replyPosted, postButtonReady, KEYED, isDeskUrl, deskView, draftsNeededFile, draftsFile as agentDraftsFile, ONE_LINE } from './desk.js';
+import { startDesk, deskItems, loadDesk, saveDesk, deskItem, mergeDrafts, findReplyBox, focusReplyBox, replyBoxHas, replyPosted, postedToast, postButtonReady, KEYED, isDeskUrl, deskView, draftsNeededFile, draftsFile as agentDraftsFile, ONE_LINE } from './desk.js';
 import { readAgentFile } from './agentio.js';
 import { loadSettings, llamaStatus, draftWithLlama, systemPrompt, cleanReply, flagReply, chat, ANGLES, PLATFORM_NOTES, ON_SELLER } from './draft.js';
 import { llamaReady, llamaReview, llamaKeywordStep, llamaIdeas } from './local-agent.js';
@@ -401,6 +401,8 @@ async function openWindow(opts, { quiet = false, fresh = false } = {}) {
  * --minimize: the old way (minimized always; Facebook then needs the window on screen).
  */
 export const AWAY = { left: -31000, top: 0 };
+/** How long a minimize may still be under way after Chrome's call returns (live test 18). */
+export const WINDOW_SETTLE_MS = 400;
 export const isAway = (b) => !!b && b.windowState === 'normal' && Number(b.left) <= -20000;
 let minimizeMode = false; // --minimize
 /** Whether bounds lie fully on a screen of availWidth x availHeight (a few pixels of frame allowed). */
@@ -451,6 +453,12 @@ export async function setWindow(page, state) {
         keepOnScreen(bounds, scr);
         if (bounds.windowState === 'maximized' || bounds.windowState === 'fullscreen') await set({ windowState: 'normal' });
         await set({ windowState: 'normal', ...AWAY });
+      } else {
+        // off the screen already, but a minimize asked for just before may still be under way (live
+        // test 18: it finished after this check, and LinkedIn loaded in a minimized window): look again
+        await sleep(WINDOW_SETTLE_MS);
+        const now = (await s.send('Browser.getWindowForTarget')).bounds;
+        if (now.windowState === 'minimized') await set({ windowState: 'normal' });
       }
     } else if (state === 'minimized') {
       if (bounds.windowState !== 'minimized') {
@@ -461,6 +469,11 @@ export async function setWindow(page, state) {
           await set({ windowState: 'normal', ...AWAY });
         }
         await set({ windowState: 'minimized' });
+        // the call returns before the window is minimized: wait for it, so that the next step sees it as it is
+        for (let i = 0; i < 10; i++) {
+          if ((await s.send('Browser.getWindowForTarget')).bounds.windowState === 'minimized') break;
+          await sleep(WINDOW_SETTLE_MS / 2);
+        }
       }
     } else if (state === 'normal') {
       if (isAway(bounds) || bounds.windowState === 'minimized' || (scr && bounds.windowState === 'normal' && !inView(bounds, scr))) {
@@ -482,11 +495,22 @@ function startWindowWatch(page) {
   if (windowWatch.timer) return;
   const browser = page.browser();
   // the search's own tab switches (bringToFront) can give the window the focus: those are not the user
+  // and so can its own tab closes and new tabs: the next tab shows and takes the focus (live test 18:
+  // closing the search tab at the end of a round put the window in front of the user)
   const proto = Object.getPrototypeOf(page);
-  if (proto && !proto.__lfFront && typeof proto.bringToFront === 'function') {
-    const orig = proto.bringToFront;
-    proto.bringToFront = function (...a) { windowWatch.ownAt = Date.now(); return orig.apply(this, a); };
+  if (proto && !proto.__lfFront) {
+    for (const k of ['bringToFront', 'close']) {
+      if (typeof proto[k] !== 'function') continue;
+      const orig = proto[k];
+      proto[k] = function (...a) { windowWatch.ownAt = Date.now(); return orig.apply(this, a); };
+    }
     proto.__lfFront = true;
+  }
+  const bproto = Object.getPrototypeOf(browser);
+  if (bproto && !bproto.__lfNew && typeof bproto.newPage === 'function') {
+    const orig = bproto.newPage;
+    bproto.newPage = function (...a) { windowWatch.ownAt = Date.now(); return orig.apply(this, a); };
+    bproto.__lfNew = true;
   }
   windowWatch.timer = setInterval(async () => {
     if (windowWatch.busy || windowWatch.moving > 0 || Date.now() - (windowWatch.movedAt || 0) < 1500) return;
@@ -656,7 +680,9 @@ async function ask(question) {
   try { return (await rl.question(question)).trim(); } finally { rl.close(); }
 }
 
-const names = (ps) => ps.map((p) => SITES[p]?.name || p).join(', ');
+// a list as people write it: "Facebook", "LinkedIn and X", "Reddit, LinkedIn and X"
+export const andList = (l) => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`);
+const names = (ps) => andList(ps.map((p) => SITES[p]?.name || p));
 
 /** Which of these platforms the window is logged in to: {platform: true|false}. */
 async function loginStates(browser, page, platforms, pace) {
@@ -1894,6 +1920,9 @@ export const FB_DRY_SEARCHES = 12;
  * before does not count.
  */
 export const MIN_DRY_SEARCHES = 6;
+/** A reply put in its box is watched in its tab this long, this often, until it is seen posted (live test 18g). */
+export const POSTED_WATCH_MIN = 20;
+export const POSTED_WATCH_MS = 3000;
 /**
  * One search reads at most this many results, or for this many minutes, then the next keyword gets
  * its turn: a results page that never ends (LinkedIn's, late 2026) kept growing for 25 minutes on one
@@ -1974,6 +2003,15 @@ export const commentOrder = (posts) => posts.filter((x) => x.comments !== 0).sor
  * have no replies are skipped. Stops for this platform if a page asks for a login or a check.
  * Returns {page, read: [{post, comments}]} (page: a new tab if the old one was closed).
  */
+/** How many times a post's "Load more comments" is pressed while its comments are read (LinkedIn: about 4 show at first). */
+export const MORE_COMMENTS_CLICKS = { linkedin: 2 };
+/** In the page: presses the post's "Load more comments" (or "Show previous comments") button; false when there is none. */
+export function clickMoreComments() {
+  const b = [...document.querySelectorAll('button')].find((e) => e.offsetParent && /^(load|show|see|view)\s+(more|previous)\s+comments?$/i.test(String(e.innerText || e.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim()));
+  if (!b) return false;
+  b.scrollIntoView({ block: 'center' }); b.click();
+  return true;
+}
 export async function readComments({ browser, page, p, posts, pace, opts, ui, onEach }) {
   const read = [];
   const todo = posts.filter((x) => x.comments !== 0);
@@ -2028,6 +2066,9 @@ export async function readComments({ browser, page, p, posts, pace, opts, ui, on
       }
       await openComments(page, p);
       await scrollComments(page, p, 3, pace);
+      // LinkedIn shows a few comments, then a "Load more comments" button: pressed a couple of times to
+      // read further (it only shows more of the page, like scrolling; nothing is sent)
+      if (MORE_COMMENTS_CLICKS[p]) for (let k = 0; k < MORE_COMMENTS_CLICKS[p]; k++) { if (!await evalIn(page, clickMoreComments).catch(() => false)) break; await wait([1.5, 3]); }
       const dom = READ_COMMENTS[p] ? await evalIn(page, READ_COMMENTS[p]).catch(() => []) : [];
       // on X, the post it replies to shows above it: a reply is never older than the post
       const xAt = p === 'x' ? Date.parse(post.postedAt) : NaN;
@@ -2407,9 +2448,60 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
       ...(it.titleOnly ? { textNote: TITLE_ONLY_NOTE } : {}) }; }),
   });
 
+  // the user answered it: a lead, their reply a voice example, and "you replied before" in later searches
+  const markPosted = (id) => {
+    const q = deskItem(desk, id);
+    q.status = 'posted'; q.postedAt = new Date().toISOString();
+    const it = items.get(id);
+    if (it) {
+      learn([learnRow(it, true, 'user')]);
+      try { rememberReply({ url: it.postId ? undefined : it.url, post: it.text, reply: q.text, platform: it.platform }); } catch { /* a bonus */ }
+      try { rememberReplied({ kind: it.kind, url: it.url, text: it.text, platform: it.platform, how: 'posted' }); } catch { /* a bonus */ }
+    }
+    save();
+  };
+  // A reply put in its box is watched in its tab until it is posted there (out of the box, on the page,
+  // or X's "Your post was sent"), then marked posted by itself: live test 18g, an X reply posted on the
+  // reply's own page stayed "in the reply box" because the tab was closed without Mark as posted.
+  const watchers = new Map(); // id -> { tab, start, timer }
+  const seenPosted = async (tab, start) => {
+    if (!tab || tab.isClosed()) return false;
+    if (await evalIn(tab, replyBoxHas, start, 4000).catch(() => true)) return false; // still in the box
+    return (await evalIn(tab, replyPosted, start, 4000).catch(() => false)) || (await evalIn(tab, postedToast, undefined, 4000).catch(() => false));
+  };
+  const postedSeen = (id) => {
+    const w = watchers.get(id); if (w) { clearInterval(w.timer); watchers.delete(id); }
+    const q = desk.items[id]; if (!q || q.status !== 'sent') return;
+    markPosted(id); q.seenPosted = true; save();
+    const it = items.get(id);
+    console.log(`Reply desk: the reply to ${id} is on ${SITES[it?.platform]?.name || 'the page'} now; marked as posted.`);
+  };
+  const watchPosted = (id, tab, start) => {
+    const old = watchers.get(id); if (old) clearInterval(old.timer);
+    const until = Date.now() + POSTED_WATCH_MIN * 60000; let busy = false;
+    const timer = setInterval(async () => {
+      if (busy) return; busy = true;
+      try {
+        const q = desk.items[id];
+        if (!q || q.status !== 'sent' || Date.now() > until || tab.isClosed()) { clearInterval(timer); watchers.delete(id); return; }
+        if (await seenPosted(tab, start)) postedSeen(id);
+      } catch { /* the tab is closing */ } finally { busy = false; }
+    }, POSTED_WATCH_MS);
+    timer.unref?.();
+    watchers.set(id, { tab, start, timer });
+  };
+  // before the tab is used for the next reply: one last look for the ones still watched in it
+  const lastLook = async (tab) => {
+    for (const [id, w] of [...watchers]) {
+      if (w.tab !== tab) continue;
+      if (await seenPosted(tab, w.start).catch(() => false)) postedSeen(id);
+      else { clearInterval(w.timer); watchers.delete(id); }
+    }
+  };
   const sendReply = async (id, text) => {
     const it = items.get(id);
     if (!it || !text.trim()) return { error: 'Write the reply first.' };
+    if (replyTab && !replyTab.isClosed()) await lastLook(replyTab);
     const q = deskItem(desk, id); q.text = text; save();
     const name = SITES[it.platform]?.name || it.platform;
     if (!/^https?:\/\//.test(it.replyUrl || '')) return { html: `There is no link for this one. Your reply is copied: open it on ${esc(name)} and paste it (Ctrl+V).` };
@@ -2429,7 +2521,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
       // a page that is still loading has no box yet: one more try a few seconds later
       let r = await find();
       if (!r?.ok) { await wait([3, 5]); r = await find(); }
-      let missed = false; let postOff = false;
+      let missed = false; let postOff = false; let start = ''; let wasPosted = false;
       if (r?.ok) {
         const lines = ONE_LINE.has(it.platform) ? [text.replace(/\s*\n+\s*/g, ' ').trim()] : text.split(/\r?\n/);
         const type = async () => {
@@ -2444,7 +2536,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
             if (line) { if (KEYED.has(it.platform)) await replyTab.keyboard.type(line, { delay: 20 + Math.floor(Math.random() * 25) }); else await replyTab.keyboard.sendCharacter(line); }
           }
         };
-        const start = lines.find((l) => l.trim()) || '';
+        start = lines.find((l) => l.trim()) || '';
         const has = () => evalIn(replyTab, replyBoxHas, start, 5000).catch(() => true);
         // the text must be in the box, and stay there: Reddit can swap its first box for the real
         // editor a moment after the text went in, and the text is gone (live test 16: it showed, then
@@ -2452,7 +2544,6 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
         // gone from the box because the user already posted it (it is on the page now, outside any box):
         // done, never typed again (live test 17: both Reddit replies were typed a second time after posting)
         const posted = () => evalIn(replyTab, replyPosted, start, 5000).catch(() => false);
-        let wasPosted = false;
         const stays = async () => { for (const ms of [900, 1400, 1800]) { await sleep(ms); if (!await has()) { if (await posted()) { wasPosted = true; return true; } return false; } } return true; };
         await type();
         let held = await stays();
@@ -2478,6 +2569,9 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
       await setWindow(replyTab, 'normal');
       await replyTab.bringToFront().catch(() => {});
       q.status = 'sent'; q.sentAt = new Date().toISOString(); save();
+      // posted already (the user did it before): marked so; else watched until it is posted
+      if (r?.ok && !missed && wasPosted) { postedSeen(id); return { html: `Your reply is already on ${esc(name)}: marked as posted.` }; }
+      if (r?.ok && !missed && start) watchPosted(id, replyTab, start);
       // put in the reply box: marked in later searches too ("maybe posted"), even if never marked posted here
       try { if (r?.ok && !missed) rememberReplied({ kind: it.kind, url: it.url, text: it.text, platform: it.platform, how: 'sent' }); } catch { /* a bonus */ }
       if (!r?.ok) return { html: `The ${esc(name)} page is open in the next tab, but its reply box wasn't found. Your reply is copied: click ${esc(name)}'s reply box there, press Ctrl+V, and post it with ${esc(name)}'s own button.` };
@@ -2490,7 +2584,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
         ? ' If you decide not to post it, Quora keeps it as an answer draft: discard it under Answer &gt; Drafts (quora.com/drafts).' : '';
       // TikTok's button can do nothing when TikTok limits how often someone comments
       const tikNote = it.platform === 'tiktok' ? ' If TikTok\'s Post button does nothing, click at the end of your text and type a space (then delete it); if it still does nothing, TikTok is limiting how often you comment: wait several minutes, then press it again.' : '';
-      return { html: `Your reply is in ${esc(name)}'s reply box in the next tab (and copied).${under}${draftNote}${tikNote} Check it there and press ${esc(name)}'s own button to post it, then come back to this tab and press <b>Mark as posted</b>.` };
+      return { html: `Your reply is in ${esc(name)}'s reply box in the next tab (and copied).${under}${draftNote}${tikNote} Check it there and press ${esc(name)}'s own button to post it, then come back to this tab: the desk marks it as posted by itself once it shows on ${esc(name)} (or press <b>Mark as posted</b>).` };
     } catch (e) {
       if (!isConnected(browser)) { finish('closed'); return { error: 'The window was closed.' }; }
       return { error: `Could not open ${name}: ${e.message.split('\n')[0]}. Your reply is copied.` };
@@ -2565,16 +2659,7 @@ export async function runDesk({ browser, run, opts = {}, draftsFile = null }) {
       case 'mark': {
         const q = deskItem(desk, a.id);
         if (['posted', 'skipped', 'todo'].includes(a.status)) q.status = a.status;
-        if (a.status === 'posted') {
-          q.postedAt = new Date().toISOString();
-          const it = items.get(a.id); // the user answered it: a lead, and their reply a voice example
-          if (it) {
-            learn([learnRow(it, true, 'user')]);
-            try { rememberReply({ url: it.postId ? undefined : it.url, post: it.text, reply: q.text, platform: it.platform }); } catch { /* a bonus */ }
-            // marked "you replied before" when it comes back in a later search
-            try { rememberReplied({ kind: it.kind, url: it.url, text: it.text, platform: it.platform, how: 'posted' }); } catch { /* a bonus */ }
-          }
-        }
+        if (a.status === 'posted') markPosted(a.id);
         save(); return { ok: true };
       }
       case 'send': return sendReply(a.id, String(a.text ?? ''));
@@ -3045,7 +3130,18 @@ export function roundSummary({ result, review, goal = null, round = 1, kept = 0,
 }
 
 /** Closes every tab of the window except `keep` (the search tab, a leftover page). */
+/**
+ * The end of a round that the AI agent (or the local Llama) checks before the pages open: nothing
+ * for the user to do yet, so the window stays minimized (live test 18: it came up in front of the
+ * user at each check). The pages bring it into view when they open; a window the user is watching
+ * is left where they have it.
+ */
+export async function awayForCheck(tab, review, opts = {}) {
+  if (!tab || tab.isClosed?.() || review === 'none' || !review || opts['no-minimize']) return;
+  await setWindow(tab, 'minimized');
+}
 async function closeOtherTabs(browser, keep) {
+  windowWatch.ownAt = Date.now(); // the tab left shows and takes the focus: that is not the user
   if (!browser || !isConnected(browser)) return;
   for (const t of await browser.pages().catch(() => [])) if (t !== keep && !t.isClosed()) await t.close().catch(() => {});
 }
@@ -3843,6 +3939,7 @@ async function searchWithFormOnce(opts) {
     state.phase = 'done'; state.review = opts['review-first'] ? 'agent' : 'none';
     state.summary = roundSummary({ result, review: state.review, goal: goal && !cancelled ? goal : null, round: 1, kept: 0, total: leadCount(makeRun(result, { area: c.area ? { place: c.area, mode: c.areaMode } : null })), skipped: state.skipped, cancelled });
     await closeOtherTabs(browser, formTab); // only the form tab stays while the AI agent checks
+    await awayForCheck(formTab, state.review, opts);
     await sleep(2500); // the form shows the final page before its server stops
   } finally {
     clearInterval(timer);
@@ -3991,6 +4088,7 @@ export async function goalRound(run, opts, { browser = null, pace: paceNow = nul
     if (!userStop) state.phase = 'done';
     if (!state.summary) state.summary = { title: cancelled ? 'Stopped' : `Round ${round} ended`, lead: [cancelled ? 'Stopped. What was found is kept.' : 'This round ended.'], bullets: [], next: [] };
     await closeOtherTabs(browser, formTab);
+    if (!userStop && !cancelled) await awayForCheck(formTab, run.review, opts);
     if (!userStop) await sleep(2500);
     await form.close().catch(() => {});
   }

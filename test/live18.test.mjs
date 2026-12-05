@@ -122,3 +122,98 @@ test('one search is capped (results seen, minutes) and each platform file is sav
   assert.match(src, /markDone\(j\); if \(!j\.anyTime \|\| j\.direct\) plat\.searches\+\+;\n\s+saveP\(p\);/);
   assert.match(src, /if \(plats\[p\]\.savedFile\) \{ try \{ fs\.writeFileSync\(plats\[p\]\.savedFile/);
 });
+
+// Live test 18g: the window was minimized while LinkedIn loaded (a minimize still under way), it came
+// up in front of the user at every check by the AI agent (a closed tab gave the form tab the focus),
+// and a LinkedIn thread was both on Search results (the post) and on Leads in comments (its comment).
+test('window: a minimize is waited for, the round ends minimized for the AI agent check, own tab changes are not the user', () => {
+  const src = fs.readFileSync(path.join(SCRIPTS, 'collect-browser.js'), 'utf8');
+  assert.ok(cb.WINDOW_SETTLE_MS >= 200 && cb.WINDOW_SETTLE_MS <= 1000);
+  assert.match(src, /await sleep\(WINDOW_SETTLE_MS\);\n\s+const now = \(await s\.send\('Browser\.getWindowForTarget'\)\)\.bounds;\n\s+if \(now\.windowState === 'minimized'\) await set\(\{ windowState: 'normal' \}\);/);
+  assert.match(src, /if \(\(await s\.send\('Browser\.getWindowForTarget'\)\)\.bounds\.windowState === 'minimized'\) break;/);
+  assert.match(src, /for \(const k of \['bringToFront', 'close'\]\)/);
+  assert.match(src, /bproto\.newPage = function/);
+  assert.match(src, /async function closeOtherTabs\(browser, keep\) \{\n\s+windowWatch\.ownAt = Date\.now\(\);/);
+  assert.match(src, /await closeOtherTabs\(browser, formTab\); \/\/ only the form tab stays while the AI agent checks\n\s+await awayForCheck\(formTab, state\.review, opts\);/);
+  assert.match(src, /if \(!userStop && !cancelled\) await awayForCheck\(formTab, run\.review, opts\);/);
+  assert.equal(typeof cb.awayForCheck, 'function');
+});
+
+test('desk: each thread is listed once, and a second reply in a thread is flagged and asked about', { skip: !exe }, async () => {
+  const desk = await import(pathToFileURL(path.join(SCRIPTS, 'desk.js')).href);
+  const run = { at: '2026-12-05T10:00:00.000Z', posts: [
+      { id: 'p1', platform: 'linkedin', text: 'Project spotlight: due diligence walk (how is that for a bumper sticker)', url: 'https://www.linkedin.com/feed/update/urn:li:activity:1/' },
+      { id: 'p2', platform: 'x', text: 'need a bumper sticker that says this', url: 'https://x.com/a/status/2', asks: true },
+      { id: 'p3', platform: 'x', text: 'where can I get political stickers?', url: 'https://x.com/b/status/3', asks: true }],
+    leads: [{ id: 'c1', postId: 'p1', platform: 'linkedin', author: 'Sam Example', text: 'Great bumper sticker, how much?' },
+      { id: 'c2', postId: 'p3', platform: 'x', author: 'kim', text: 'same, where?', url: 'https://x.com/kim/status/4' }], lines: [], report: [] };
+  const items = Object.fromEntries(desk.deskItems(run));
+  const state = { run, items, closed: false, desk: { selected: ['p1', 'c1'], current: 'c1', mode: 'manual', ai: 'agent',
+    items: { p1: { text: 'x', drafts: [], status: 'posted', flags: [] }, c1: { text: 'y', drafts: [], status: 'todo', flags: [] } } } };
+  const server = await desk.startDesk(() => ({ ...state, now: Date.now() }), async () => ({ ok: true }));
+  const browser = await require('puppeteer-core').launch({ headless: true, executablePath: exe });
+  try {
+    const p = await browser.newPage();
+    await p.goto(server.url('results'));
+    await p.waitForSelector('.item');
+    const ids = await p.$$eval('input[data-id]', (l) => l.map((c) => c.dataset.id));
+    assert.deepEqual(ids, ['p2', 'p3'], 'p1 (asks nothing, its lead is on Leads in comments) is not listed; p3 asks, so it stays');
+    assert.match(await p.$eval('#app', (e) => e.innerText), /1 post whose comments hold leads is on the Leads in comments page/);
+    assert.match(await p.$eval('nav', (e) => e.innerText), /Search results \(2\)/);
+    await p.goto(server.url('leads'));
+    await p.waitForSelector('[data-th="c1"]');
+    await p.evaluate(() => document.querySelectorAll('details.post').forEach((d) => { d.open = true; }));
+    assert.match(await p.$eval('[data-th="c1"]', (e) => (e.hidden ? '' : e.textContent)), /Same thread as the post \(p1\)/);
+    await p.goto(server.url('reply'));
+    await p.waitForSelector('#editor .thread');
+    assert.match(await p.$eval('#editor .thread', (e) => e.innerText), /You already replied in this thread: the post \(p1\)/);
+    assert.match(await p.$eval('#list', (e) => e.innerText), /same thread/);
+    let asked = '';
+    p.on('dialog', async (d) => { asked = d.message(); await d.dismiss(); });
+    await p.click('#send');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.match(asked, /You already replied in this thread/);
+    assert.doesNotMatch(await p.$eval('#editor', (e) => e.innerText), /Opening LinkedIn/, 'nothing is sent after No');
+  } finally { await browser.close(); await server.close(); }
+});
+
+test('reply desk: a reply in its box is watched until it is posted (X: "Your post was sent")', { skip: !exe }, async () => {
+  const desk = await import(pathToFileURL(path.join(SCRIPTS, 'desk.js')).href);
+  const src = fs.readFileSync(path.join(SCRIPTS, 'collect-browser.js'), 'utf8');
+  assert.match(src, /if \(r\?\.ok && !missed && start\) watchPosted\(id, replyTab, start\);/);
+  assert.match(src, /if \(replyTab && !replyTab\.isClosed\(\)\) await lastLook\(replyTab\);/);
+  assert.ok(cb.POSTED_WATCH_MIN >= 10 && cb.POSTED_WATCH_MS <= 5000);
+  const browser = await require('puppeteer-core').launch({ headless: true, executablePath: exe });
+  try {
+    const p = await browser.newPage();
+    await p.setContent('<div data-testid="toast" role="alert"><span>Your post was sent.</span> <a href="#">View</a></div>');
+    assert.equal(await p.evaluate(desk.postedToast), true);
+    await p.setContent('<div role="alert">Something went wrong. Try again.</div>');
+    assert.equal(await p.evaluate(desk.postedToast), false);
+  } finally { await browser.close(); }
+});
+
+test('Facebook groups: with no area, groups named after a country or region rank below the rest', async () => {
+  const groups = await import(pathToFileURL(path.join(SCRIPTS, 'groups.js')).href);
+  assert.equal(groups.namesPlace('Bumper Stickers Malaysia'), true);
+  assert.equal(groups.namesPlace('Pinoy Car Decals'), true);
+  assert.equal(groups.namesPlace('Political Bumper Stickers'), false);
+  assert.equal(groups.namesPlace('Thai Food Lovers', 'thai food recipes'), false, 'a place that is part of the subject');
+  const card = (name, members, perDay) => ({ url: `https://www.facebook.com/groups/${name.replace(/\W+/g, '').toLowerCase()}/`, name, meta: `Public · ${members} members · ${perDay} posts a day`, privacy: 'public' });
+  const cards = [card('Bumper Stickers Malaysia', '90K', '40'), card('Bumper Sticker Collectors', '8K', '5')];
+  const ranked = groups.rankGroups(cards, { terms: ['bumper sticker'] });
+  assert.equal(ranked[0].name, 'Bumper Sticker Collectors', JSON.stringify(ranked.map((r) => [r.name, r.score])));
+});
+
+test('LinkedIn comments: "Load more comments" is pressed a couple of times (it only shows more)', { skip: !exe }, async () => {
+  assert.equal(cb.MORE_COMMENTS_CLICKS.linkedin, 2);
+  const browser = await require('puppeteer-core').launch({ headless: true, executablePath: exe });
+  try {
+    const p = await browser.newPage();
+    await p.setContent(`<main><div id="c">4 comments</div><button onclick="document.getElementById('c').textContent='8 comments';this.remove()">Load more comments</button>
+      <button>Comment</button><button>Like</button></main>`);
+    assert.equal(await p.evaluate(cb.clickMoreComments), true);
+    assert.equal(await p.$eval('#c', (e) => e.textContent), '8 comments');
+    assert.equal(await p.evaluate(cb.clickMoreComments), false, 'no more: nothing else is pressed');
+  } finally { await browser.close(); }
+});

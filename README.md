@@ -12,7 +12,7 @@ on your own computer**.
 
 ![Node.js 22.12+](https://img.shields.io/badge/node-%E2%89%A522.12-3c873a)
 ![Platforms](https://img.shields.io/badge/platforms-7-4f8cf7)
-![Tests](https://img.shields.io/badge/tests-272%20passing-2ea44f)
+![Tests](https://img.shields.io/badge/tests-277%20passing-2ea44f)
 ![AI](https://img.shields.io/badge/AI-your%20agent%20or%20free%20local%20Llama-8a63d2)
 ![No auto-posting](https://img.shields.io/badge/posting-always%20by%20you-e5534b)
 [![License](https://img.shields.io/badge/license-commercial-lightgrey)](LICENSE.md)
@@ -142,7 +142,9 @@ Searching inside Facebook groups finds people asking questions far better than F
 general search. The tool finds new public groups on your subject with Facebook's own group
 search. If you allow it, it joins a few of the most relevant ones, one at a time, a few minutes
 apart. It never answers a group's membership questions. Groups that ask questions are listed at
-the end so you can join them yourself.
+the end so you can join them yourself. Groups named after a country or region ("… Malaysia",
+"Pinoy …") rank below the rest, unless the place is your area or part of what you promote, so the
+search's group turns are not spent abroad.
 
 <img src="docs/screenshots/form-facebook.png" alt="Facebook groups: find, join and search groups" width="820">
 
@@ -158,7 +160,11 @@ profile for next time.
 
 Progress per platform shows the posts found, the searches done, the off-topic and too-old posts
 dropped, the comments read and the leads so far. You can keep working; the window stays out of
-your way.
+your way: minimized, or moved fully off the screen while a platform that only draws pages on
+screen (Facebook, LinkedIn, X) is read. It stays minimized while your AI checks each round, and
+never pops up over your work. Each search is capped (results seen and minutes), and what it found
+is saved after every search. On LinkedIn, "Load more comments" is pressed a couple of times, so
+more than the first few comments are read.
 
 <img src="docs/screenshots/run-progress.png" alt="Searching: lead goal progress and per-platform progress bars" width="820">
 
@@ -167,6 +173,11 @@ your way.
 The posts, grouped by platform. Each shows its group, author, date, the keyword that found it,
 and whether it **asks for something**. Posts you replied to in an earlier search are marked.
 Dropped posts are listed at the bottom, so you can bring back anything the AI got wrong.
+
+**Each thread is listed once.** A post that asks for nothing itself but has leads in its comments
+is shown only on the *Leads in comments* page, together with those leads, so you never meet the
+same thread on two pages and answer it twice. A post that asks for something itself stays here;
+if you pick it and one of its comments as well, both get a *Same thread* mark.
 
 <img src="docs/screenshots/results.png" alt="Search results with ticked posts and the reply choice at the bottom" width="880">
 
@@ -181,9 +192,17 @@ to answer.
 
 Your list on the left, the reply on the right. Drafts come from your AI agent or the local
 Llama, and you can edit them freely. The button puts the reply into the platform's own reply
-box in another tab. **You press the platform's button to post it**, then mark it as posted.
+box in another tab. **You press the platform's button to post it.** The desk watches that tab
+and marks the reply as posted by itself once it shows on the page (or X says "Your post was
+sent"); *Mark as posted* is there too.
 
 <img src="docs/screenshots/reply-desk.png" alt="The reply desk: list of selected items and the reply editor" width="880">
+
+**One reply per thread.** Items from the same thread are marked *same thread* in the list. Once
+you have replied in a thread, the others in it show a warning, and the button asks before a
+second reply goes into the same thread: two replies in one thread can look like spam.
+
+<img src="docs/screenshots/same-thread.png" alt="The reply desk warns that you already replied in this thread" width="880">
 
 ---
 
@@ -341,6 +360,8 @@ flowchart LR
 ```
 
 - **Human in the loop:** nothing is ever posted, liked, followed or messaged automatically.
+- **No double replies:** each thread is listed once, and the desk warns before a second reply
+  in a thread you already answered.
 - **Your passwords stay yours:** you log in yourself; it stops for logins and security checks.
 - **Slow, human pace:** a few searches per run, natural scrolling, limits on every search
   (results seen and minutes), and pauses between Facebook group joins.
@@ -371,7 +392,7 @@ Prefer no AI bill? On the form, pick **A free Llama AI on this computer**.
 
 ```bash
 npm install          # dev only: puppeteer-core for the tests
-npm test             # 272 tests
+npm test             # 277 tests
 
 mkdir demo && cd demo && npm init -y && npm i puppeteer-core
 S=../skill/social-lead-finder/scripts
@@ -438,7 +459,7 @@ skill/social-lead-finder/          ← the skill itself (zip it with SKILL.md at
     llama-coach.js                 field brief, retrieval (RAG), memory of your decisions
     llama-cases.js                 the built-in library of judged posts
     agentio.js                     reads the JSON an agent or model writes
-test/                              node:test suite (272 tests) + made-up fixtures
+test/                              node:test suite (277 tests) + made-up fixtures
 tools/package-skill.mjs            validation + zip builder
 listing/listing.md                 MCP Market listing copy
 docs/screenshots/                  the images in this README
@@ -449,7 +470,7 @@ docs/screenshots/                  the images in this README
 ## Development, tests and packaging
 
 ```bash
-npm test             # 272 tests: readers for each platform's page design, the form, the desk, Llama coaching…
+npm test             # 277 tests: readers for each platform's page design, the form, the desk, Llama coaching…
 npm run validate     # SKILL.md frontmatter, no npm imports in scripts, risky patterns, secrets
 npm run package      # → dist/social-lead-finder-<version>.zip (SKILL.md at the zip root)
 ```
