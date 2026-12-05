@@ -16,6 +16,16 @@ on your own computer**.
 ![AI](https://img.shields.io/badge/AI-your%20agent%20or%20free%20local%20Llama-8a63d2)
 ![No auto-posting](https://img.shields.io/badge/posting-always%20by%20you-e5534b)
 [![License](https://img.shields.io/badge/license-commercial-lightgrey)](LICENSE.md)
+![Status](https://img.shields.io/badge/status-final%20testing-f0a500)
+
+</div>
+
+> [!NOTE]
+> **Status: almost finished.** Social Lead Finder is in its final stages of testing: long live
+> runs on real accounts, with a person watching. It has **not yet been submitted to MCP Market**,
+> so it can't be bought there yet. This README describes the skill as it will be listed.
+
+<div align="center">
 
 <img src="docs/screenshots/results.png" alt="Search results: posts found on Facebook and Reddit, ticked for replies" width="880">
 
@@ -344,9 +354,10 @@ flowchart LR
 
 ## Getting started
 
-### For buyers (via MCP Market)
+### For buyers (via MCP Market, once it is listed)
 
-1. **Get the skill** on [MCP Market](https://mcpmarket.com). Add the `social-lead-finder` folder
+1. **Get the skill** on [MCP Market](https://mcpmarket.com) once it is listed (it is still in
+   final testing and not yet submitted). Add the `social-lead-finder` folder
    to your agent's skills: for example `~/.claude/skills/` for Claude Code, or upload the zip in
    Claude Desktop under *Settings → Capabilities → Skills*.
 2. **Have Node.js 22.12+** and a Chromium-based browser (Chrome, Edge, Brave…).
